@@ -79,9 +79,9 @@ To install host packages from a local Ubuntu mirror, switch apt before bootstrap
 and put the previous sources back afterwards:
 
 ```bash
-sudo ./scripts/apt-mirror.sh http://mirror.example
+sudo ./scripts/apt-mirror.sh set http://mirror.example
 sudo ./scripts/bootstrap_tdx.sh
-sudo ./scripts/apt-mirror-restore.sh
+sudo ./scripts/apt-mirror.sh restore
 ```
 
 The mirror must serve this machine's release, `main` and `universe`, at

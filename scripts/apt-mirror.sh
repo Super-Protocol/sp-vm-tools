@@ -1,7 +1,6 @@
 #!/bin/bash
-# Point this host's apt at a local Ubuntu mirror.
+# Switch this host's apt to a local Ubuntu mirror, or put the previous sources back.
 # The previous Ubuntu archive sources are kept in /var/lib/sp-vm/apt-mirror-backup.
-# Restore them with apt-mirror-restore.sh.
 set -euo pipefail
 
 BACKUP=/var/lib/sp-vm/apt-mirror-backup
@@ -9,10 +8,15 @@ MIRROR_LIST=/etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources
 LEGACY_DISABLED=/etc/apt/sp-vm-disabled
 
 usage() {
-    echo "Usage: sudo $0 http://mirror.example"
-    echo "Switch apt to that Ubuntu mirror for this machine's release."
-    echo "main and universe come from URL/archive and URL/security."
-    echo "URL/healthz must return ok. Restore the previous sources with apt-mirror-restore.sh."
+    cat <<EOF
+Usage: sudo $0 set http://mirror.example
+       sudo $0 restore
+
+set      Switch apt to that Ubuntu mirror for this machine's release.
+         main and universe come from URL/archive and URL/security.
+         URL/healthz must return ok. Previous Ubuntu sources are saved.
+restore  Put the saved apt sources back and remove the mirror.
+EOF
 }
 
 fetch_url() {
@@ -70,39 +74,34 @@ save_originals() {
     mv "$stage" "$BACKUP"
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-    usage
-    exit 0
-fi
-[[ $# -eq 1 ]] || { usage >&2; exit 1; }
-[[ "$(id -u)" -eq 0 ]] || { echo "ERROR: run as root" >&2; exit 1; }
-
-mirror="${1%/}"
-[[ "$mirror" =~ ^https?://[^[:space:]/]+$ ]] || {
-    echo "ERROR: mirror must be an http(s) origin such as http://mirror.example" >&2
-    exit 1
-}
-[[ -f /etc/os-release ]] || { echo "ERROR: /etc/os-release is missing" >&2; exit 1; }
-# shellcheck disable=SC1091
-codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
-[[ -n "$codename" ]] || { echo "ERROR: Ubuntu VERSION_CODENAME is missing" >&2; exit 1; }
-
-echo "Checking ${mirror} for ${codename}"
-for suite in \
-    "${mirror}/healthz" \
-    "${mirror}/archive/dists/${codename}/InRelease" \
-    "${mirror}/archive/dists/${codename}-updates/InRelease" \
-    "${mirror}/security/dists/${codename}-security/InRelease"
-do
-    fetch_url "$suite" || {
-        echo "ERROR: ${suite} is not ready" >&2
+set_mirror() {
+    local mirror="${1%/}"
+    local codename suite
+    [[ "$mirror" =~ ^https?://[^[:space:]/]+$ ]] || {
+        echo "ERROR: mirror must be an http(s) origin such as http://mirror.example" >&2
         exit 1
     }
-done
+    [[ -f /etc/os-release ]] || { echo "ERROR: /etc/os-release is missing" >&2; exit 1; }
+    # shellcheck disable=SC1091
+    codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+    [[ -n "$codename" ]] || { echo "ERROR: Ubuntu VERSION_CODENAME is missing" >&2; exit 1; }
 
-save_originals
-mkdir -p /etc/apt/sources.list.d
-cat > "$MIRROR_LIST" <<EOF
+    echo "Checking ${mirror} for ${codename}"
+    for suite in \
+        "${mirror}/healthz" \
+        "${mirror}/archive/dists/${codename}/InRelease" \
+        "${mirror}/archive/dists/${codename}-updates/InRelease" \
+        "${mirror}/security/dists/${codename}-security/InRelease"
+    do
+        fetch_url "$suite" || {
+            echo "ERROR: ${suite} is not ready" >&2
+            exit 1
+        }
+    done
+
+    save_originals
+    mkdir -p /etc/apt/sources.list.d
+    cat > "$MIRROR_LIST" <<EOF
 Types: deb
 URIs: ${mirror}/archive
 Suites: ${codename} ${codename}-updates
@@ -117,6 +116,70 @@ Components: main universe
 Architectures: amd64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
-echo "Apt mirror set to ${mirror}"
-echo "Previous Ubuntu sources: ${BACKUP}"
-echo "Restore with: $(dirname "$0")/apt-mirror-restore.sh"
+    echo "Apt mirror set to ${mirror}"
+    echo "Previous Ubuntu sources: ${BACKUP}"
+}
+
+restore_mirror() {
+    local entry base
+    mkdir -p /etc/apt/sources.list.d
+    rm -f "$MIRROR_LIST"
+
+    if [[ -d "$BACKUP" ]]; then
+        if [[ -f "${BACKUP}/sources.list" ]]; then
+            cp "${BACKUP}/sources.list" /etc/apt/sources.list
+        fi
+        shopt -s nullglob
+        for entry in "${BACKUP}/sources.list.d/"*; do
+            [[ -f "$entry" ]] || continue
+            mv "$entry" "/etc/apt/sources.list.d/$(basename "$entry")"
+        done
+        shopt -u nullglob
+        rm -rf "$BACKUP" "$LEGACY_DISABLED"
+        echo "Restored apt sources from ${BACKUP}"
+        return 0
+    fi
+
+    # Hosts switched before the backup directory existed.
+    if [[ -f /etc/apt/sources.list ]]; then
+        sed -i 's/^# sp-vm-mirror //' /etc/apt/sources.list
+    fi
+    shopt -s nullglob
+    for entry in "$LEGACY_DISABLED"/* /etc/apt/sources.list.d/*.sp-vm-disabled; do
+        [[ -f "$entry" ]] || continue
+        base="$(basename "$entry")"
+        base="${base%.sp-vm-disabled}"
+        mv "$entry" "/etc/apt/sources.list.d/${base}"
+    done
+    shopt -u nullglob
+    rmdir "$LEGACY_DISABLED" 2>/dev/null || rm -rf "$LEGACY_DISABLED"
+    echo "Restored apt sources disabled by the previous mirror switch"
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -eq 0 ]]; then
+    usage >&2
+    exit 1
+fi
+[[ "$(id -u)" -eq 0 ]] || { echo "ERROR: run as root" >&2; exit 1; }
+
+action="$1"
+shift
+case "$action" in
+    set)
+        [[ $# -eq 1 ]] || { usage >&2; exit 1; }
+        set_mirror "$1"
+        ;;
+    restore)
+        [[ $# -eq 0 ]] || { usage >&2; exit 1; }
+        restore_mirror
+        ;;
+    *)
+        echo "ERROR: unknown action '${action}'" >&2
+        usage >&2
+        exit 1
+        ;;
+esac
