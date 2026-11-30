@@ -20,8 +20,10 @@ Usage: sudo $0 [--gpu-mode auto|cc|ppcie] [--apt-mirror URL]
           Apt uses URL/archive (noble, noble-updates) and URL/security
           (noble-security), main and universe only. Pinned kernel debs are
           downloaded from URL/archive as well. Intel and Launchpad
-          repositories stay on their own hosts. The same mirror is reused
-          when this script is run again without the option.
+          repositories stay on their own hosts. URL/healthz must answer
+          200, which happens only after the mirror finishes a sync.
+          The same mirror is reused when this script is run again
+          without the option.
 
 Intel PCS uses anonymous access by default. To use your own subscription key:
   export PCCS_API_KEY=<your-key>
@@ -88,7 +90,8 @@ fetch_url() {
 }
 
 disable_upstream_ubuntu_sources() {
-    local entry disabled
+    local entry base dest=/etc/apt/sp-vm-disabled
+    mkdir -p "$dest"
     if [ -f /etc/apt/sources.list ]; then
         sed -i -E '/^deb(-src)?[[:space:]]+https?:\/\/([^[:space:]]+\.)?(archive|security)\.ubuntu\.com/s|^|# sp-vm-mirror |' \
             /etc/apt/sources.list
@@ -96,16 +99,15 @@ disable_upstream_ubuntu_sources() {
     shopt -s nullglob
     for entry in /etc/apt/sources.list.d/*; do
         [ -f "$entry" ] || continue
-        case "$entry" in
-            *.sp-vm-disabled|*/sp-vm-ubuntu-mirror.sources) continue ;;
+        base="$(basename "$entry")"
+        case "$base" in
+            sp-vm-ubuntu-mirror.sources) continue ;;
         esac
-        if grep -Eq 'https?://([^[:space:]]+\.)?(archive|security)\.ubuntu\.com' "$entry"; then
-            disabled="${entry}.sp-vm-disabled"
-            if [ -e "$disabled" ]; then
-                rm -f "$entry"
-            else
-                mv "$entry" "$disabled"
-            fi
+        # Keep disabled lists outside sources.list.d. Apt prints a notice for
+        # every other filename extension left in that directory.
+        if [[ "$base" == *.sp-vm-disabled ]] || \
+           grep -Eq 'https?://([^[:space:]]+\.)?(archive|security)\.ubuntu\.com' "$entry"; then
+            mv "$entry" "${dest}/${base}"
             echo "Disabled upstream Ubuntu source ${entry}"
         fi
     done
@@ -122,12 +124,13 @@ configure_ubuntu_mirror() {
 
     echo "Checking Ubuntu mirror ${mirror}"
     for suite in \
+        "${mirror}/healthz" \
         "${mirror}/archive/dists/noble/InRelease" \
         "${mirror}/archive/dists/noble-updates/InRelease" \
         "${mirror}/security/dists/noble-security/InRelease"
     do
         fetch_url "$suite" || {
-            echo "ERROR: ${suite} is not reachable. The mirror is not ready."
+            echo "ERROR: ${suite} is not ready. Wait until ${mirror}/healthz returns ok."
             return 1
         }
     done
