@@ -9,15 +9,27 @@ source_common() {
 
 usage() {
     cat <<EOF
-Usage: sudo $0 [--gpu-mode auto|cc|ppcie]
+Usage: sudo $0 [--gpu-mode auto|cc|ppcie] [--apt-mirror URL]
 
   auto    Detect the platform from PCI/VPD data (default).
   cc      Force regular CC mode (standalone/PCIe GPUs and Blackwell NVLink).
   ppcie   Force Protected PCIe mode (Hopper NVSwitch multi-GPU only).
 
+  --apt-mirror URL
+          Ubuntu noble mirror origin, for example http://mirror.example.
+          Apt uses URL/archive (noble, noble-updates) and URL/security
+          (noble-security), main and universe only. Pinned kernel debs are
+          downloaded from URL/archive as well. Intel and Launchpad
+          repositories stay on their own hosts. The same mirror is reused
+          when this script is run again without the option.
+
 Intel PCS uses anonymous access by default. To use your own subscription key:
   export PCCS_API_KEY=<your-key>
   sudo --preserve-env=PCCS_API_KEY $0 [--gpu-mode auto|cc|ppcie]
+
+The mirror can also be passed through the environment:
+  export APT_MIRROR=http://mirror.example
+  sudo --preserve-env=APT_MIRROR $0
 EOF
 }
 
@@ -32,6 +44,15 @@ parse_args() {
                 ;;
             --gpu-mode=*)
                 GPU_MODE="${1#*=}"
+                shift
+                ;;
+            --apt-mirror)
+                [[ $# -ge 2 ]] || { echo "ERROR: --apt-mirror requires a URL"; return 1; }
+                APT_MIRROR="$2"
+                shift 2
+                ;;
+            --apt-mirror=*)
+                APT_MIRROR="${1#*=}"
                 shift
                 ;;
             -h|--help)
@@ -52,6 +73,101 @@ parse_args() {
     esac
 }
 
+fetch_url() {
+    local url="$1"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 20 -o /dev/null "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O /dev/null --timeout=20 "$url"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=20).close()' "$url"
+    else
+        echo "ERROR: curl, wget, or python3 is required to verify the apt mirror"
+        return 1
+    fi
+}
+
+disable_upstream_ubuntu_sources() {
+    local entry disabled
+    if [ -f /etc/apt/sources.list ]; then
+        sed -i -E '/^deb(-src)?[[:space:]]+https?:\/\/([^[:space:]]+\.)?(archive|security)\.ubuntu\.com/s|^|# sp-vm-mirror |' \
+            /etc/apt/sources.list
+    fi
+    shopt -s nullglob
+    for entry in /etc/apt/sources.list.d/*; do
+        [ -f "$entry" ] || continue
+        case "$entry" in
+            *.sp-vm-disabled|*/sp-vm-ubuntu-mirror.sources) continue ;;
+        esac
+        if grep -Eq 'https?://([^[:space:]]+\.)?(archive|security)\.ubuntu\.com' "$entry"; then
+            disabled="${entry}.sp-vm-disabled"
+            if [ -e "$disabled" ]; then
+                rm -f "$entry"
+            else
+                mv "$entry" "$disabled"
+            fi
+            echo "Disabled upstream Ubuntu source ${entry}"
+        fi
+    done
+    shopt -u nullglob
+}
+
+configure_ubuntu_mirror() {
+    local mirror="${1%/}"
+    local suite
+    if [[ ! "$mirror" =~ ^https?://[^[:space:]/]+$ ]]; then
+        echo "ERROR: --apt-mirror must be an http(s) origin such as http://mirror.example"
+        return 1
+    fi
+
+    echo "Checking Ubuntu mirror ${mirror}"
+    for suite in \
+        "${mirror}/archive/dists/noble/InRelease" \
+        "${mirror}/archive/dists/noble-updates/InRelease" \
+        "${mirror}/security/dists/noble-security/InRelease"
+    do
+        fetch_url "$suite" || {
+            echo "ERROR: ${suite} is not reachable. The mirror is not ready."
+            return 1
+        }
+    done
+
+    export UBUNTU_ARCHIVE_URL="${mirror}/archive"
+    mkdir -p /etc/apt/sources.list.d
+    cat > /etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources <<EOF
+Types: deb
+URIs: ${mirror}/archive
+Suites: noble noble-updates
+Components: main universe
+Architectures: amd64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: ${mirror}/security
+Suites: noble-security
+Components: main universe
+Architectures: amd64
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+    disable_upstream_ubuntu_sources
+    echo "Apt mirror set to ${mirror}"
+}
+
+use_apt_mirror() {
+    local mirror="${APT_MIRROR:-}"
+    local existing="/etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources"
+    if [ -z "$mirror" ] && [ -f "$existing" ]; then
+        mirror=$(sed -n 's|^URIs: \(https\?://[^ ]*\)/archive$|\1|p' "$existing" | head -1)
+        if [ -n "$mirror" ]; then
+            echo "Reusing apt mirror ${mirror}"
+        fi
+    fi
+    if [ -z "$mirror" ]; then
+        return 0
+    fi
+    configure_ubuntu_mirror "$mirror"
+}
+
 bootstrap() {
     parse_args "$@"
     check_os_version "24.04"
@@ -68,6 +184,8 @@ bootstrap() {
     # attestation runtime.
     print_section_header "TDX Host Setup"
     TMP_DIR=$(mktemp -d)
+
+    use_apt_mirror || return 1
 
     echo "Installing required tools..."
     apt update && apt install -y unzip wget

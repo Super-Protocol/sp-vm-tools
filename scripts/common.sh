@@ -80,7 +80,9 @@ install_spvm_launcher_prerequisites() {
 
 install_noble_stable_kernel() {
     local work="$1"
-    local archive="https://archive.ubuntu.com/ubuntu"
+    # bootstrap_tdx.sh sets this when --apt-mirror points at a local noble mirror.
+    local archive="${UBUNTU_ARCHIVE_URL:-https://archive.ubuntu.com/ubuntu}"
+    archive="${archive%/}"
     local pinned_libc_version="6.8.0-139.139"
     local installed_libc_version=""
     local candidate_libc_version=""
