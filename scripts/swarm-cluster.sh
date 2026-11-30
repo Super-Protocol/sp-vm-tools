@@ -14,7 +14,7 @@
 # connection. tmux is used only for the launcher/serial-console process.
 #
 # Usage:
-#   sudo ./swarm-cluster.sh up        --provider-config-template ./provider-template [--apt-mirror URL] [opts]
+#   sudo ./swarm-cluster.sh up        --provider-config-template ./provider-template [opts]
 #   sudo ./swarm-cluster.sh ensure-network
 #   sudo ./swarm-cluster.sh down
 #   sudo ./swarm-cluster.sh status
@@ -22,8 +22,6 @@
 set -euo pipefail
 
 SCRIPT_DIR=$( cd "$( dirname "$0" )" && pwd )
-# shellcheck disable=SC1091
-source "${SCRIPT_DIR}/common.sh"
 
 # ----------------------------------------------------------------------------
 # Configuration (override via flags or edit here)
@@ -1167,11 +1165,9 @@ while [[ $# -gt 0 ]]; do
             ;;
         --gpu-target)     GPU_TARGET="$2"; shift 2 ;;   # bootstrap | none
         --bootstrap-ip)   BOOTSTRAP_IP="$2"; shift 2 ;;
-        --apt-mirror|--apt-mirror=*) take_apt_mirror_option "$@" || die "--apt-mirror requires a URL"; shift "$APT_MIRROR_SHIFT" ;;
         *) die "Unknown argument: $1" ;;
     esac
 done
-use_apt_mirror || die "Failed to configure the apt mirror"
 
 case "${CMD}" in
     up)              cmd_up ;;

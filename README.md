@@ -75,14 +75,19 @@ NVLink systems, and Protected PCIe mode for Hopper NVSwitch systems. Automatic
 detection is the default; use `--gpu-mode cc` or `--gpu-mode ppcie` only as an
 explicit hardware override.
 
-Pass `--apt-mirror http://mirror.example`, or export `APT_MIRROR`, on
-`bootstrap_tdx.sh`, `bootstrap_snp.sh`, `bootstrap_noncc.sh`,
-`start_super_protocol.sh`, `start_super_protocol_libvirt.sh`,
-`swarm-cluster.sh`, and `swarm-network.sh`. Apt then uses that mirror for the
-running Ubuntu release (`main` and `universe` at `/archive` and `/security`).
-`http://mirror.example/healthz` must return ok. Intel and Launchpad
-repositories are unchanged. A mirror configured once is reused on the next
-root run.
+To install host packages from a local Ubuntu mirror, switch apt before bootstrap
+and put the previous sources back afterwards:
+
+```bash
+sudo ./scripts/apt-mirror.sh http://mirror.example
+sudo ./scripts/bootstrap_tdx.sh
+sudo ./scripts/apt-mirror-restore.sh
+```
+
+The mirror must serve this machine's release, `main` and `universe`, at
+`/archive` and `/security`, and `http://mirror.example/healthz` must return ok.
+Intel and Launchpad repositories are left as they are. `apt-mirror.sh` keeps
+the previous apt sources in `/var/lib/sp-vm/apt-mirror-backup`.
 
 The bootstrap performs the host-wide work that previously required manual fixes:
 

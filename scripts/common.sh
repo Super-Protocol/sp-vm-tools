@@ -9,148 +9,6 @@ NC='\033[0m' # No Color
 SUCCESS="[${GREEN}✓${NC}]"
 FAILURE="[${RED}✗${NC}]"
 
-# Shared by every script that installs Ubuntu packages.
-#   --apt-mirror URL    or    APT_MIRROR=URL
-apt_mirror_help() {
-    cat <<'EOF'
-  --apt-mirror URL           Ubuntu mirror origin. Same as APT_MIRROR.
-                             Apt uses URL/archive (this release and -updates)
-                             and URL/security (-security), main and universe.
-                             URL/healthz must answer 200. A mirror configured
-                             once is reused on the next run as root.
-EOF
-}
-
-take_apt_mirror_option() {
-    case "${1:-}" in
-        --apt-mirror)
-            [[ $# -ge 2 && -n "${2:-}" ]] || { echo "ERROR: --apt-mirror requires a URL" >&2; return 1; }
-            APT_MIRROR="$2"
-            export APT_MIRROR
-            APT_MIRROR_SHIFT=2
-            return 0
-            ;;
-        --apt-mirror=*)
-            APT_MIRROR="${1#*=}"
-            [[ -n "${APT_MIRROR}" ]] || { echo "ERROR: --apt-mirror requires a URL" >&2; return 1; }
-            export APT_MIRROR
-            APT_MIRROR_SHIFT=1
-            return 0
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
-fetch_url() {
-    local url="$1"
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsS --max-time 20 -o /dev/null "$url"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O /dev/null --timeout=20 "$url"
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=20).close()' "$url"
-    else
-        echo "ERROR: curl, wget, or python3 is required to verify the apt mirror" >&2
-        return 1
-    fi
-}
-
-disable_upstream_ubuntu_sources() {
-    local entry base dest=/etc/apt/sp-vm-disabled
-    mkdir -p "$dest"
-    if [ -f /etc/apt/sources.list ]; then
-        sed -i -E '/^deb(-src)?[[:space:]]+https?:\/\/([^[:space:]]+\.)?(archive|security)\.ubuntu\.com/s|^|# sp-vm-mirror |' \
-            /etc/apt/sources.list
-    fi
-    shopt -s nullglob
-    for entry in /etc/apt/sources.list.d/*; do
-        [ -f "$entry" ] || continue
-        base="$(basename "$entry")"
-        case "$base" in
-            sp-vm-ubuntu-mirror.sources) continue ;;
-        esac
-        # Keep disabled lists outside sources.list.d. Apt prints a notice for
-        # every other filename extension left in that directory.
-        if [[ "$base" == *.sp-vm-disabled ]] || \
-           grep -Eq 'https?://([^[:space:]]+\.)?(archive|security)\.ubuntu\.com' "$entry"; then
-            mv "$entry" "${dest}/${base}"
-            echo "Disabled upstream Ubuntu source ${entry}"
-        fi
-    done
-    shopt -u nullglob
-}
-
-configure_ubuntu_mirror() {
-    local mirror="${1%/}"
-    local suite codename=""
-    if [[ ! "$mirror" =~ ^https?://[^[:space:]/]+$ ]]; then
-        echo "ERROR: --apt-mirror must be an http(s) origin such as http://mirror.example" >&2
-        return 1
-    fi
-    if [ "$(id -u)" -ne 0 ]; then
-        echo "ERROR: --apt-mirror requires root" >&2
-        return 1
-    fi
-
-    if [ -f /etc/os-release ]; then
-        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
-    fi
-    if [ -z "$codename" ]; then
-        echo "ERROR: could not read Ubuntu VERSION_CODENAME" >&2
-        return 1
-    fi
-
-    echo "Checking Ubuntu mirror ${mirror} for ${codename}"
-    for suite in \
-        "${mirror}/healthz" \
-        "${mirror}/archive/dists/${codename}/InRelease" \
-        "${mirror}/archive/dists/${codename}-updates/InRelease" \
-        "${mirror}/security/dists/${codename}-security/InRelease"
-    do
-        fetch_url "$suite" || {
-            echo "ERROR: ${suite} is not ready. Wait until ${mirror}/healthz returns ok." >&2
-            return 1
-        }
-    done
-
-    export UBUNTU_ARCHIVE_URL="${mirror}/archive"
-    mkdir -p /etc/apt/sources.list.d
-    cat > /etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources <<EOF
-Types: deb
-URIs: ${mirror}/archive
-Suites: ${codename} ${codename}-updates
-Components: main universe
-Architectures: amd64
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-
-Types: deb
-URIs: ${mirror}/security
-Suites: ${codename}-security
-Components: main universe
-Architectures: amd64
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-EOF
-    disable_upstream_ubuntu_sources
-    echo "Apt mirror set to ${mirror}"
-}
-
-use_apt_mirror() {
-    local mirror="${APT_MIRROR:-}"
-    local existing="/etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources"
-    if [ -z "$mirror" ] && [ "$(id -u)" -eq 0 ] && [ -f "$existing" ]; then
-        mirror=$(sed -n 's|^URIs: \(https\?://[^ ]*\)/archive$|\1|p' "$existing" | head -1)
-        if [ -n "$mirror" ]; then
-            echo "Reusing apt mirror ${mirror}"
-        fi
-    fi
-    if [ -z "$mirror" ]; then
-        return 0
-    fi
-    configure_ubuntu_mirror "$mirror"
-}
-
 print_section_header() {
     echo -e "\n${BLUE}=== $1 ===${NC}"
     echo -e "${BLUE}$(printf '=%.0s' {1..40})${NC}"
@@ -222,9 +80,15 @@ install_spvm_launcher_prerequisites() {
 
 install_noble_stable_kernel() {
     local work="$1"
-    # bootstrap_tdx.sh sets this when --apt-mirror points at a local noble mirror.
-    local archive="${UBUNTU_ARCHIVE_URL:-https://archive.ubuntu.com/ubuntu}"
-    archive="${archive%/}"
+    local archive="https://archive.ubuntu.com/ubuntu"
+    local mirror_sources="/etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources"
+    local mirror_archive=""
+    if [ -f "${mirror_sources}" ]; then
+        mirror_archive=$(sed -n 's|^URIs: \(https\?://[^ ]*\)/archive/*$|\1/archive|p' "${mirror_sources}" | head -1)
+        if [ -n "${mirror_archive}" ]; then
+            archive="${mirror_archive%/}"
+        fi
+    fi
     local pinned_libc_version="6.8.0-139.139"
     local installed_libc_version=""
     local candidate_libc_version=""

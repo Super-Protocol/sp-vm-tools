@@ -595,7 +595,6 @@ main_libvirt() {
 
 extract_libvirt_args "$@"
 parse_args "${BASE_ARGS[@]}"
-use_apt_mirror || exit 1
 detect_cpu_type
 if [[ -z "${LIBVIRT_DOMAIN_NAME}" ]]; then
     LIBVIRT_DOMAIN_NAME="super-protocol-${GUEST_CID}"

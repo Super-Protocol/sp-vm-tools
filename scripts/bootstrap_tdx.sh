@@ -9,23 +9,15 @@ source_common() {
 
 usage() {
     cat <<EOF
-Usage: sudo $0 [--gpu-mode auto|cc|ppcie] [--apt-mirror URL]
+Usage: sudo $0 [--gpu-mode auto|cc|ppcie]
 
   auto    Detect the platform from PCI/VPD data (default).
   cc      Force regular CC mode (standalone/PCIe GPUs and Blackwell NVLink).
   ppcie   Force Protected PCIe mode (Hopper NVSwitch multi-GPU only).
 
-EOF
-    apt_mirror_help
-    cat <<EOF
-
 Intel PCS uses anonymous access by default. To use your own subscription key:
   export PCCS_API_KEY=<your-key>
   sudo --preserve-env=PCCS_API_KEY $0 [--gpu-mode auto|cc|ppcie]
-
-The mirror can also be passed through the environment:
-  export APT_MIRROR=http://mirror.example
-  sudo --preserve-env=APT_MIRROR $0
 EOF
 }
 
@@ -41,10 +33,6 @@ parse_args() {
             --gpu-mode=*)
                 GPU_MODE="${1#*=}"
                 shift
-                ;;
-            --apt-mirror|--apt-mirror=*)
-                take_apt_mirror_option "$@" || return 1
-                shift "$APT_MIRROR_SHIFT"
                 ;;
             -h|--help)
                 usage
@@ -80,8 +68,6 @@ bootstrap() {
     # attestation runtime.
     print_section_header "TDX Host Setup"
     TMP_DIR=$(mktemp -d)
-
-    use_apt_mirror || return 1
 
     echo "Installing required tools..."
     apt update && apt install -y unzip wget

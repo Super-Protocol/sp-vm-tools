@@ -349,34 +349,7 @@ update_snp_firmware() {
     popd
 }
 
-usage() {
-    cat <<EOF
-Usage: sudo $0 [--apt-mirror URL]
-
-Prepare an Ubuntu host as an AMD SEV-SNP hypervisor.
-EOF
-    apt_mirror_help
-}
-
 bootstrap() {
-    while [[ $# -gt 0 ]]; do
-        if take_apt_mirror_option "$@"; then
-            shift "$APT_MIRROR_SHIFT"
-            continue
-        fi
-        case "$1" in
-            -h|--help)
-                usage
-                exit 0
-                ;;
-            *)
-                echo "ERROR: Unknown argument: $1" >&2
-                usage
-                return 1
-                ;;
-        esac
-    done
-
     check_os_version "24.04"
     get_supported_ubuntu_version || return 1
 
@@ -414,8 +387,6 @@ bootstrap() {
     fi
 
     TMP_DIR=$(mktemp -d)
-
-    use_apt_mirror || return 1
 
     echo "Installing required tools..."
     apt update && apt install -y unzip wget
