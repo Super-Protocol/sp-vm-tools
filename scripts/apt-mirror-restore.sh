@@ -13,18 +13,35 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 fi
 [[ $# -eq 0 ]] || { echo "Usage: sudo $0" >&2; exit 1; }
 [[ "$(id -u)" -eq 0 ]] || { echo "ERROR: run as root" >&2; exit 1; }
-[[ -d "$BACKUP" ]] || { echo "ERROR: no apt mirror backup at ${BACKUP}" >&2; exit 1; }
-
-rm -f "$MIRROR_LIST"
-if [[ -f "${BACKUP}/sources.list" ]]; then
-    cp "${BACKUP}/sources.list" /etc/apt/sources.list
-fi
 mkdir -p /etc/apt/sources.list.d
+rm -f "$MIRROR_LIST"
+
+if [[ -d "$BACKUP" ]]; then
+    if [[ -f "${BACKUP}/sources.list" ]]; then
+        cp "${BACKUP}/sources.list" /etc/apt/sources.list
+    fi
+    shopt -s nullglob
+    for entry in "${BACKUP}/sources.list.d/"*; do
+        [[ -f "$entry" ]] || continue
+        mv "$entry" "/etc/apt/sources.list.d/$(basename "$entry")"
+    done
+    shopt -u nullglob
+    rm -rf "$BACKUP" "$LEGACY_DISABLED"
+    echo "Restored apt sources from ${BACKUP}"
+    exit 0
+fi
+
+# Hosts switched before the backup directory existed.
+if [[ -f /etc/apt/sources.list ]]; then
+    sed -i 's/^# sp-vm-mirror //' /etc/apt/sources.list
+fi
 shopt -s nullglob
-for entry in "${BACKUP}/sources.list.d/"*; do
+for entry in "$LEGACY_DISABLED"/* /etc/apt/sources.list.d/*.sp-vm-disabled; do
     [[ -f "$entry" ]] || continue
-    mv "$entry" "/etc/apt/sources.list.d/$(basename "$entry")"
+    base="$(basename "$entry")"
+    base="${base%.sp-vm-disabled}"
+    mv "$entry" "/etc/apt/sources.list.d/${base}"
 done
 shopt -u nullglob
-rm -rf "$BACKUP" "$LEGACY_DISABLED"
-echo "Restored apt sources from the mirror backup"
+rmdir "$LEGACY_DISABLED" 2>/dev/null || rm -rf "$LEGACY_DISABLED"
+echo "Restored apt sources disabled by the previous mirror switch"
