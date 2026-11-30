@@ -75,12 +75,13 @@ NVLink systems, and Protected PCIe mode for Hopper NVSwitch systems. Automatic
 detection is the default; use `--gpu-mode cc` or `--gpu-mode ppcie` only as an
 explicit hardware override.
 
-Pass `--apt-mirror http://mirror.example` to take Ubuntu noble packages from a
-local mirror instead of `archive.ubuntu.com`. The mirror must serve `main` and
-`universe` at `http://mirror.example/archive` (`noble`, `noble-updates`) and
-`http://mirror.example/security` (`noble-security`). `http://mirror.example/healthz`
-must return ok, which it does only after a finished sync. Intel and Launchpad
-repositories are unchanged. A mirror configured once is reused on the next run.
+Pass `--apt-mirror http://mirror.example` to take Ubuntu packages for the
+running release from a local mirror instead of `archive.ubuntu.com`. The mirror
+must serve `main` and `universe` at `http://mirror.example/archive`
+(`CODENAME`, `CODENAME-updates`) and `http://mirror.example/security`
+(`CODENAME-security`). `http://mirror.example/healthz` must return ok. Intel
+and Launchpad repositories are unchanged. A mirror configured once is reused
+on the next run.
 
 The bootstrap performs the host-wide work that previously required manual fixes:
 

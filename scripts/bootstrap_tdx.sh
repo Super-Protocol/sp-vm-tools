@@ -16,12 +16,12 @@ Usage: sudo $0 [--gpu-mode auto|cc|ppcie] [--apt-mirror URL]
   ppcie   Force Protected PCIe mode (Hopper NVSwitch multi-GPU only).
 
   --apt-mirror URL
-          Ubuntu noble mirror origin, for example http://mirror.example.
-          Apt uses URL/archive (noble, noble-updates) and URL/security
-          (noble-security), main and universe only. Pinned kernel debs are
-          downloaded from URL/archive as well. Intel and Launchpad
-          repositories stay on their own hosts. URL/healthz must answer
-          200, which happens only after the mirror finishes a sync.
+          Ubuntu mirror origin, for example http://mirror.example.
+          Apt uses the running release: URL/archive (CODENAME and
+          CODENAME-updates) and URL/security (CODENAME-security), main
+          and universe only. Pinned 24.04 kernel debs are downloaded
+          from URL/archive as well. Intel and Launchpad repositories
+          stay on their own hosts. URL/healthz must answer 200.
           The same mirror is reused when this script is run again
           without the option.
 
@@ -122,12 +122,23 @@ configure_ubuntu_mirror() {
         return 1
     fi
 
-    echo "Checking Ubuntu mirror ${mirror}"
+    # The host release, not a hardcoded noble. A 26.04 machine cannot
+    # install qemu from noble without breaking library dependencies.
+    local codename=""
+    if [ -f /etc/os-release ]; then
+        codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+    fi
+    if [ -z "$codename" ]; then
+        echo "ERROR: could not read Ubuntu VERSION_CODENAME"
+        return 1
+    fi
+
+    echo "Checking Ubuntu mirror ${mirror} for ${codename}"
     for suite in \
         "${mirror}/healthz" \
-        "${mirror}/archive/dists/noble/InRelease" \
-        "${mirror}/archive/dists/noble-updates/InRelease" \
-        "${mirror}/security/dists/noble-security/InRelease"
+        "${mirror}/archive/dists/${codename}/InRelease" \
+        "${mirror}/archive/dists/${codename}-updates/InRelease" \
+        "${mirror}/security/dists/${codename}-security/InRelease"
     do
         fetch_url "$suite" || {
             echo "ERROR: ${suite} is not ready. Wait until ${mirror}/healthz returns ok."
@@ -140,14 +151,14 @@ configure_ubuntu_mirror() {
     cat > /etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources <<EOF
 Types: deb
 URIs: ${mirror}/archive
-Suites: noble noble-updates
+Suites: ${codename} ${codename}-updates
 Components: main universe
 Architectures: amd64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 
 Types: deb
 URIs: ${mirror}/security
-Suites: noble-security
+Suites: ${codename}-security
 Components: main universe
 Architectures: amd64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
