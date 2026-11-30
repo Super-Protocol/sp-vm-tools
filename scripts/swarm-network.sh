@@ -35,8 +35,14 @@
 # Missing dependencies (haproxy, nftables, dnsutils, netcat) are installed
 # automatically via apt-get when running as root. Pass --no-auto-install to
 # restore the old behaviour of failing with an "apt install <pkg>" message.
+# Pass --apt-mirror URL (or APT_MIRROR) to install those packages from a
+# local Ubuntu mirror. The same option is accepted by the other host scripts.
 #
 set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/common.sh"
 
 # ----------------------------------------------------------------------------
 # Configuration (override via flags)
@@ -368,9 +374,11 @@ while [[ $# -gt 0 ]]; do
         --max-backends)     MAX_BACKENDS="$2"; shift 2 ;;
         --haproxy-cfg)      HAPROXY_CFG="$2"; shift 2 ;;
         --no-auto-install)  AUTO_INSTALL=0; shift ;;
+        --apt-mirror|--apt-mirror=*) take_apt_mirror_option "$@" || die "--apt-mirror requires a URL"; shift "$APT_MIRROR_SHIFT" ;;
         *) die "Unknown argument: $1" ;;
     esac
 done
+use_apt_mirror || die "Failed to configure the apt mirror"
 
 case "${CMD}" in
     up)              cmd_up ;;

@@ -6,13 +6,25 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "${script_dir}/common.sh"
 source "${script_dir}/setup_libvirt_host.sh"
 
-if [[ "${1:-}" == "--help" ]]; then
-    echo 'Usage: sudo bash scripts/bootstrap_noncc.sh'
-    echo 'Prepare an Ubuntu 24.04/26.04 x86-64 host for untrusted debug KVM guests.'
-    echo 'Not needed on service-only OpenStack hosts. No CC configuration is changed.'
-    exit 0
-fi
-[[ $# == 0 ]] || { echo 'ERROR: unexpected arguments' >&2; exit 1; }
+while [[ $# -gt 0 ]]; do
+    if take_apt_mirror_option "$@"; then
+        shift "$APT_MIRROR_SHIFT"
+        continue
+    fi
+    case "$1" in
+        --help|-h)
+            echo 'Usage: sudo bash scripts/bootstrap_noncc.sh [--apt-mirror URL]'
+            echo 'Prepare an Ubuntu 24.04/26.04 x86-64 host for untrusted debug KVM guests.'
+            echo 'Not needed on service-only OpenStack hosts. No CC configuration is changed.'
+            apt_mirror_help
+            exit 0
+            ;;
+        *)
+            echo "ERROR: unexpected argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
 [[ $(id -u) == 0 ]] || { echo 'ERROR: run bootstrap as root' >&2; exit 1; }
 [[ $(uname -m) == x86_64 ]] || { echo 'ERROR: x86-64 is required' >&2; exit 1; }
 get_supported_ubuntu_version
@@ -41,6 +53,7 @@ else
     [[ "${probe_status}" == 1 ]] || { echo 'ERROR: cannot verify host emptiness.' >&2; exit 1; }
 fi
 
+use_apt_mirror
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates wget ovmf \
     qemu-system-x86 qemu-utils iproute2 iptables dnsmasq-base python3 \

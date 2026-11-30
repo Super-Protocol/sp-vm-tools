@@ -29,6 +29,8 @@ trap 'cleanup_decompress_tmp; exit 143' TERM
 
 # Default values
 SCRIPT_DIR=$( cd "$( dirname "$0" )" && pwd )
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/common.sh"
 
 STORJ_TOKEN="1UXqNMwov41q9TgHmyopNg5q2giQ8aTdh1gjKWKjfbWPFrcrnhenp6QZfd5ukyVnYXDx9Cok6RtnQMMnXmoZPrSUMNGZGF9KuLCzvRNmQYHowX14C2xAxtJeH6VCuNX39ist4bRE9L5VT3k41frDVh3cG1gZvsqh4EaDeaJyV6U4xVaqXqULnSb9PozqU97VVLWhfwdnj6XgUM59Wzq7yo7vn8RxwSyn8H74TEiLNGUPPA3frsYZuoqWQkNzbiYev5ByWeLro1TXo7DogD4WALCKfEmpwHs9j9rsX5WZvvZ13ourTiuZp5vTTZkByB2ibxUJqkSoZSpCNVtmDToNVKkMREVySe"
 RELEASE_REPO="Super-Protocol/sp-vm"
@@ -123,6 +125,7 @@ usage() {
     echo "  --netdev_mode <user|tap>       QEMU netdev backend (default: ${DEFAULT_NETDEV_MODE})"
     echo "  --bridge <name>                Bridge to attach tap to in tap mode (default: ${DEFAULT_BRIDGE})"
     echo "  --tap_iface <name>             Explicit tap interface name (default: sw-tap<nic_id>)"
+    echo "  --apt-mirror <url>             Ubuntu package mirror (or set APT_MIRROR)"
     echo ""
 }
 
@@ -194,6 +197,12 @@ parse_args() {
             --netdev_mode) NETDEV_MODE=$2; shift ;;
             --bridge) BRIDGE=$2; shift ;;
             --tap_iface) TAP_IFACE=$2; shift ;;
+            --apt-mirror|--apt-mirror=*)
+                take_apt_mirror_option "$@" || exit 1
+                if [[ "$APT_MIRROR_SHIFT" -eq 2 ]]; then
+                    shift
+                fi
+                ;;
             --help) usage; exit 0;;
             *) echo "Unknown parameter: $1"; usage ; exit 1 ;;
         esac
@@ -1363,6 +1372,7 @@ if [[ "${NETDEV_MODE}" == "tap" ]]; then
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     parse_args "$@"
+    use_apt_mirror || exit 1
     detect_cpu_type
     main
 fi
