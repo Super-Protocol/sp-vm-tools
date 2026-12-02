@@ -7,6 +7,12 @@ set -e
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 source "${SCRIPT_DIR}/common.sh"
 
+# A direct run as a user must keep the site PCCS variables across sudo.
+# Otherwise an empty PCCS_URL installs a local PCCS that calls Intel PCS.
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo --preserve-env=PCCS_URL,PCCS_CA_FILE,PCCS_USER_TOKEN,PCCS_API_KEY -- "$0" "$@"
+fi
+
 # Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -32,6 +38,67 @@ check_error() {
     fi
 }
 
+# sudo clears the child environment. The sudo process itself still has the
+# caller's variables, so recover them before deciding local vs site PCCS.
+restore_pccs_env_from_sudo() {
+    local pid="$PPID"
+    local comm=""
+    local envfile=""
+    local var=""
+    local value=""
+    local hops=0
+
+    while [ "$hops" -lt 5 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+        comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ "$comm" = "sudo" ]; then
+            envfile="/proc/${pid}/environ"
+            [ -r "$envfile" ] || return 0
+            for var in PCCS_URL PCCS_CA_FILE PCCS_USER_TOKEN PCCS_API_KEY; do
+                if [ -n "${!var:-}" ]; then
+                    continue
+                fi
+                value=$(tr '\0' '\n' < "$envfile" | sed -n "s/^${var}=//p" | head -n 1)
+                if [ -n "$value" ]; then
+                    printf -v "$var" '%s' "$value"
+                    export "$var"
+                fi
+            done
+            return 0
+        fi
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+        hops=$((hops + 1))
+    done
+}
+
+# PCKIDRetrievalTool appends /sgx/certification/v4/platforms to the origin.
+# The guest config stores the full certification URL, so accept either form.
+normalize_remote_pccs_url() {
+    local url="${1%/}"
+    local suffix=""
+
+    for suffix in \
+        /sgx/certification/v4/platforms \
+        /sgx/certification/v3/platforms \
+        /sgx/certification/v4 \
+        /sgx/certification/v3
+    do
+        if [ "${url%"$suffix"}" != "$url" ]; then
+            url="${url%"$suffix"}"
+            url="${url%/}"
+            break
+        fi
+    done
+    case "$url" in
+        https://*)
+            printf '%s\n' "$url"
+            ;;
+        *)
+            echo "Error: PCCS_URL must be an https URL (origin or .../sgx/certification/v4/)" >&2
+            return 1
+            ;;
+    esac
+}
+
 get_current_kernel_log() {
     local kernel_log=""
 
@@ -52,15 +119,26 @@ get_current_kernel_log() {
 # Configuration variables
 # Intel PCS supports anonymous requests. A private subscription key is optional
 # (dedicated quota); never ship a shared key that may expire and cause HTTP 401.
+restore_pccs_env_from_sudo
 PCCS_API_KEY="${PCCS_API_KEY:-}"
 PCCS_PORT="8081"
 # Empty PCCS_URL keeps the local LAZY PCCS. A value is the site PCCS origin
-# (https://pccs.site.internal:8081, without the /sgx/certification/v4 suffix).
+# or the same full certification URL the guest stores. The suffix is stripped
+# so QCNL and the retrieval tool are not given the path twice.
 # A site URL also requires PCCS_CA_FILE and PCCS_USER_TOKEN.
 PCCS_CA_FILE="${PCCS_CA_FILE:-}"
 PCCS_USER_TOKEN="${PCCS_USER_TOKEN:-}"
 REMOTE_PCCS=0
 if [ -n "${PCCS_URL:-}" ]; then
+    PCCS_URL="$(normalize_remote_pccs_url "${PCCS_URL}")"
+    if [ -z "${PCCS_CA_FILE}" ] || [ ! -f "${PCCS_CA_FILE}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_CA_FILE is missing${NC}" >&2
+        exit 1
+    fi
+    if [ -z "${PCCS_USER_TOKEN}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_USER_TOKEN is missing${NC}" >&2
+        exit 1
+    fi
     REMOTE_PCCS=1
 else
     PCCS_URL="https://localhost:${PCCS_PORT}"
@@ -787,12 +865,12 @@ register_platform() {
         return 1
     fi
 
-    # Register with PCCS using password
+    # The tool puts -user_token on its command line. Omit the flag and answer
+    # the password prompt on stdin so the token is not visible in ps.
     echo -e "${GREEN}Registering with PCCS...${NC}"
-    PCKIDRetrievalTool \
+    printf '%s\n' "$(pccs_registration_token)" | PCKIDRetrievalTool \
         -url "${PCCS_URL}" \
-        -use_secure_cert "$(pccs_secure_cert_flag)" \
-        -user_token "$(pccs_registration_token)"
+        -use_secure_cert "$(pccs_secure_cert_flag)"
 
     return $?
 }
@@ -854,7 +932,7 @@ ensure_platform_registered() {
 
     # Try one (re)registration via PCCS, then recheck.
     echo "PCK cert not in PCCS yet, attempting registration..."
-    PCKIDRetrievalTool -url "$PCCS_URL" -use_secure_cert "$(pccs_secure_cert_flag)" -user_token "$(pccs_registration_token)" || true
+    printf '%s\n' "$(pccs_registration_token)" | PCKIDRetrievalTool -url "$PCCS_URL" -use_secure_cert "$(pccs_secure_cert_flag)" || true
     if [ "$(pccs_pckcert_code)" = "200" ]; then
         echo -e "${SUCCESS} Platform registered (PCK cert now in PCCS)${NC}"
         return 0
