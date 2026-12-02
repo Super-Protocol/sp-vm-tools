@@ -30,10 +30,16 @@ expect "https://pccs.example:8081/" "https://pccs.example:8081"
 expect "https://pccs.example:8081/sgx/certification/v4" "https://pccs.example:8081"
 expect "https://pccs.example:8081/sgx/certification/v4/" "https://pccs.example:8081"
 expect "https://pccs.example:8081/sgx/certification/v4/platforms" "https://pccs.example:8081"
+expect "https://pccs.example:8081/sgx/certification/v4/pckcert" "https://pccs.example:8081"
 
-if normalize_remote_pccs_url "http://pccs.example:8081" >/dev/null 2>&1; then
-    echo "http URL was accepted" >&2
-    exit 1
-fi
+reject() {
+    if normalize_remote_pccs_url "$1" >/dev/null 2>&1; then
+        echo "accepted unexpected URL: $1" >&2
+        exit 1
+    fi
+}
+
+reject "http://pccs.example:8081"
+reject "https://pccs.example:8081/other"
 
 echo "ok"

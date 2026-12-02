@@ -74,29 +74,16 @@ restore_pccs_env_from_sudo() {
 # The guest config stores the full certification URL, so accept either form.
 normalize_remote_pccs_url() {
     local url="${1%/}"
-    local suffix=""
 
-    for suffix in \
-        /sgx/certification/v4/platforms \
-        /sgx/certification/v3/platforms \
-        /sgx/certification/v4 \
-        /sgx/certification/v3
-    do
-        if [ "${url%"$suffix"}" != "$url" ]; then
-            url="${url%"$suffix"}"
-            url="${url%/}"
-            break
-        fi
-    done
-    case "$url" in
-        https://*)
-            printf '%s\n' "$url"
-            ;;
-        *)
-            echo "Error: PCCS_URL must be an https URL (origin or .../sgx/certification/v4/)" >&2
-            return 1
-            ;;
-    esac
+    # Origin, or the same certification URL the guest stores, including a
+    # longer path such as /pckcert. Anything else is rejected so write_qcnl
+    # cannot append /sgx/certification/v4/ a second time.
+    if [[ "$url" =~ ^(https://[^/]+)(/sgx/certification/v[0-9]+.*)?$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    echo "Error: PCCS_URL must be an https origin or a .../sgx/certification/vN URL" >&2
+    return 1
 }
 
 get_current_kernel_log() {
