@@ -86,6 +86,25 @@ normalize_remote_pccs_url() {
     return 1
 }
 
+# Print the configured PCCS URL when this host is already pointed at a site
+# cache. A localhost URL and a missing file are the local-PCCS case.
+site_qcnl_url() {
+    local conf="$1"
+    local url=""
+    local host=""
+
+    [ -f "$conf" ] || return 1
+    url=$(sed -n 's/^PCCS_URL=//p' "$conf" | head -n 1 | tr -d '[:space:]')
+    [ -n "$url" ] || return 1
+    host="${url#https://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    case "$host" in
+        localhost|127.0.0.1) return 1 ;;
+    esac
+    printf '%s\n' "$url"
+}
+
 get_current_kernel_log() {
     local kernel_log=""
 
@@ -129,6 +148,15 @@ if [ -n "${PCCS_URL:-}" ]; then
     REMOTE_PCCS=1
 else
     PCCS_URL="https://localhost:${PCCS_PORT}"
+    # A previous run may already have pointed QCNL at a site cache. Dropping
+    # PCCS_URL must not silently install a local PCCS that calls Intel PCS.
+    site_url=""
+    if site_url=$(site_qcnl_url /etc/sgx_default_qcnl.conf); then
+        echo -e "${RED}Error: this host already uses site PCCS ${site_url}, but PCCS_URL is unset.${NC}" >&2
+        echo "Refusing to install a local PCCS that calls Intel PCS." >&2
+        echo "Export PCCS_URL, PCCS_CA_FILE and PCCS_USER_TOKEN, or remove /etc/sgx_default_qcnl.conf to switch back." >&2
+        exit 1
+    fi
 fi
 # Intel PCS (upstream), used to tell a PCCS-side problem from a real
 # registration error when the local PCCS cannot serve a PCK certificate.
@@ -434,11 +462,32 @@ install_remote_pccs_ca() {
         echo -e "${RED}Error: PCCS_URL is set but PCCS_USER_TOKEN is missing${NC}" >&2
         exit 1
     fi
+    # QCNL has no private CA path. USE_SECURE_CERT=true verifies the site
+    # through the system trust store, so the CA has to be installed there.
+    # Confirm this file authenticates this URL before it becomes a trust anchor.
+    print_section_header "Checking site PCCS certificate..."
+    if ! curl --cacert "${PCCS_CA_FILE}" -sS -o /dev/null \
+        --connect-timeout 15 --max-time 30 \
+        "${PCCS_URL}/sgx/certification/v4/"; then
+        echo -e "${RED}Error: could not authenticate ${PCCS_URL} with ${PCCS_CA_FILE}${NC}" >&2
+        exit 1
+    fi
     print_section_header "Installing site PCCS CA..."
     mkdir -p /usr/local/share/ca-certificates
     cp "${PCCS_CA_FILE}" /usr/local/share/ca-certificates/pccs-site.crt
     update-ca-certificates
     check_error "Failed to install the site PCCS CA"
+}
+
+remove_site_pccs_ca() {
+    local cert="/usr/local/share/ca-certificates/pccs-site.crt"
+    if [ ! -f "$cert" ]; then
+        return 0
+    fi
+    print_section_header "Removing site PCCS CA..."
+    rm -f "$cert"
+    update-ca-certificates
+    check_error "Failed to remove the site PCCS CA"
 }
 
 pccs_secure_cert_flag() {
@@ -1076,6 +1125,8 @@ if [ "$REMOTE_PCCS" -eq 1 ]; then
     systemctl enable qgsd
     systemctl daemon-reload
 else
+    # A switch back to the local cache must drop the site trust anchor.
+    remove_site_pccs_ca
     # Configure PCCS (config + QCNL + npm/SSL + permissions); defined above.
     configure_pccs
 

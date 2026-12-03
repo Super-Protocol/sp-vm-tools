@@ -4,13 +4,17 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-fn="$(awk '
-    /^normalize_remote_pccs_url\(\)/ { capture = 1 }
-    capture { print }
-    capture && /^}$/ { exit }
-' "${root}/scripts/setup_tdx.sh")"
+load_fn() {
+    awk -v name="$1" '
+        $0 ~ "^" name "\\(\\)" { capture = 1 }
+        capture { print }
+        capture && /^}$/ { exit }
+    ' "${root}/scripts/setup_tdx.sh"
+}
 # shellcheck disable=SC1090
-source /dev/stdin <<<"$fn"
+source /dev/stdin <<<"$(load_fn normalize_remote_pccs_url)"
+# shellcheck disable=SC1090
+source /dev/stdin <<<"$(load_fn site_qcnl_url)"
 
 expect() {
     local input="$1"
@@ -41,5 +45,31 @@ reject() {
 
 reject "http://pccs.example:8081"
 reject "https://pccs.example:8081/other"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+not_site() {
+    if site_qcnl_url "$1" >/dev/null 2>&1; then
+        echo "treated as site PCCS: $1" >&2
+        exit 1
+    fi
+}
+
+not_site "${tmp}/missing.conf"
+printf 'PCCS_URL=https://localhost:8081/sgx/certification/v4/\n' > "${tmp}/local.conf"
+not_site "${tmp}/local.conf"
+printf 'PCCS_URL=https://127.0.0.1:8081/sgx/certification/v4/\n' > "${tmp}/loop.conf"
+not_site "${tmp}/loop.conf"
+
+printf 'PCCS_URL=https://pccs.example:8081/sgx/certification/v4/\n' > "${tmp}/site.conf"
+got="$(site_qcnl_url "${tmp}/site.conf")"
+want="https://pccs.example:8081/sgx/certification/v4/"
+if [ "$got" != "$want" ]; then
+    echo "site_qcnl_url" >&2
+    echo "  got:  ${got}" >&2
+    echo "  want: ${want}" >&2
+    exit 1
+fi
 
 echo "ok"
