@@ -75,6 +75,20 @@ NVLink systems, and Protected PCIe mode for Hopper NVSwitch systems. Automatic
 detection is the default; use `--gpu-mode cc` or `--gpu-mode ppcie` only as an
 explicit hardware override.
 
+To install host packages from a local Ubuntu mirror, switch apt before bootstrap
+and put the previous sources back afterwards:
+
+```bash
+sudo ./scripts/apt-mirror.sh set http://mirror.example
+sudo ./scripts/bootstrap_tdx.sh
+sudo ./scripts/apt-mirror.sh restore
+```
+
+The mirror must serve this machine's release, `main` and `universe`, at
+`/archive` and `/security`, and `http://mirror.example/healthz` must return ok.
+Intel and Launchpad repositories are left as they are. `apt-mirror.sh` keeps
+the previous apt sources in `/var/lib/sp-vm/apt-mirror-backup`.
+
 The bootstrap performs the host-wide work that previously required manual fixes:
 
 - installs the complete project libvirt 12.5 package set, including `libvirt-dev`, when the installed version is older or any required split package is missing;

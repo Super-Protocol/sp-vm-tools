@@ -81,6 +81,14 @@ install_spvm_launcher_prerequisites() {
 install_noble_stable_kernel() {
     local work="$1"
     local archive="https://archive.ubuntu.com/ubuntu"
+    local mirror_sources="/etc/apt/sources.list.d/sp-vm-ubuntu-mirror.sources"
+    local mirror_archive=""
+    if [ -f "${mirror_sources}" ]; then
+        mirror_archive=$(sed -n 's|^URIs: \(https\?://[^ ]*\)/archive/*$|\1/archive|p' "${mirror_sources}" | head -1)
+        if [ -n "${mirror_archive}" ]; then
+            archive="${mirror_archive%/}"
+        fi
+    fi
     local pinned_libc_version="6.8.0-139.139"
     local installed_libc_version=""
     local candidate_libc_version=""
