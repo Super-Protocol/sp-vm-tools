@@ -72,4 +72,26 @@ if [ "$got" != "$want" ]; then
     exit 1
 fi
 
+cat > "${tmp}/site.json" <<'EOF'
+{
+  "pccs_url": "https://pccs.example:8081/sgx/certification/v4/",
+  "use_secure_cert": true
+}
+EOF
+got="$(site_qcnl_url "${tmp}/site.json")"
+if [ "$got" != "$want" ]; then
+    echo "site_qcnl_url json" >&2
+    echo "  got:  ${got}" >&2
+    echo "  want: ${want}" >&2
+    exit 1
+fi
+
+cat > "${tmp}/local.json" <<'EOF'
+{
+  "pccs_url": "https://localhost:8081/sgx/certification/v4/",
+  "use_secure_cert": false
+}
+EOF
+not_site "${tmp}/local.json"
+
 echo "ok"

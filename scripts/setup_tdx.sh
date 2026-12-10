@@ -94,7 +94,11 @@ site_qcnl_url() {
     local host=""
 
     [ -f "$conf" ] || return 1
-    url=$(sed -n 's/^PCCS_URL=//p' "$conf" | head -n 1 | tr -d '[:space:]')
+    # qgsd reads JSON. A host configured before that still has PCCS_URL=.
+    url=$(sed -n 's/^[[:space:]]*"pccs_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n 1)
+    if [ -z "$url" ]; then
+        url=$(sed -n 's/^PCCS_URL=//p' "$conf" | head -n 1 | tr -d '[:space:]')
+    fi
     [ -n "$url" ] || return 1
     host="${url#https://}"
     host="${host%%/*}"
@@ -440,15 +444,19 @@ write_qcnl() {
     if [ "$REMOTE_PCCS" -eq 1 ]; then
         secure="true"
     fi
+    # libsgx-dcap-default-qpl parses only this JSON object. A PCCS_URL= file
+    # is left unread and qgsd keeps its compiled-in localhost cache.
     print_section_header "Configuring QCNL..."
     cat > /etc/sgx_default_qcnl.conf << EOL
-PCCS_URL=${api}
-USE_SECURE_CERT=${secure}
-RETRY_TIMES=6
-RETRY_DELAY=10
-LOCAL_PCK_URL=${api}
-LOCAL_PCK_RETRY_TIMES=6
-LOCAL_PCK_RETRY_DELAY=10
+{
+  "pccs_url": "${api}",
+  "use_secure_cert": ${secure},
+  "pccs_api_version": "3.1",
+  "retry_times": 6,
+  "retry_delay": 10,
+  "pck_cache_expire_hours": 168,
+  "verify_collateral_cache_expire_hours": 168
+}
 EOL
     check_error "Failed to create QCNL configuration"
 }
