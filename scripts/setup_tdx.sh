@@ -446,6 +446,9 @@ write_qcnl() {
     fi
     # libsgx-dcap-default-qpl parses only this JSON object. A PCCS_URL= file
     # is left unread and qgsd keeps its compiled-in localhost cache.
+    # pccs_api_version 3.1 is the QPL response format (raw DER CRLs, not the
+    # HEX DER of 3.0). The /sgx/certification/v4/ path is the certification
+    # API. Both values match Intel's sample sgx_default_qcnl.conf.
     print_section_header "Configuring QCNL..."
     cat > /etc/sgx_default_qcnl.conf << EOL
 {
