@@ -7,6 +7,12 @@ set -e
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 source "${SCRIPT_DIR}/common.sh"
 
+# A direct run as a user must keep the site PCCS variables across sudo.
+# Otherwise an empty PCCS_URL installs a local PCCS that calls Intel PCS.
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo --preserve-env=PCCS_URL,PCCS_CA_FILE,PCCS_USER_TOKEN,PCCS_API_KEY -- "$0" "$@"
+fi
+
 # Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -32,6 +38,77 @@ check_error() {
     fi
 }
 
+# sudo clears the child environment. The sudo process itself still has the
+# caller's variables, so recover them before deciding local vs site PCCS.
+restore_pccs_env_from_sudo() {
+    local pid="$PPID"
+    local comm=""
+    local envfile=""
+    local var=""
+    local value=""
+    local hops=0
+
+    while [ "$hops" -lt 5 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ]; do
+        comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+        if [ "$comm" = "sudo" ]; then
+            envfile="/proc/${pid}/environ"
+            [ -r "$envfile" ] || return 0
+            for var in PCCS_URL PCCS_CA_FILE PCCS_USER_TOKEN PCCS_API_KEY; do
+                if [ -n "${!var:-}" ]; then
+                    continue
+                fi
+                value=$(tr '\0' '\n' < "$envfile" | sed -n "s/^${var}=//p" | head -n 1)
+                if [ -n "$value" ]; then
+                    printf -v "$var" '%s' "$value"
+                    export "$var"
+                fi
+            done
+            return 0
+        fi
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+        hops=$((hops + 1))
+    done
+}
+
+# PCKIDRetrievalTool appends /sgx/certification/v4/platforms to the origin.
+# The guest config stores the full certification URL, so accept either form.
+normalize_remote_pccs_url() {
+    local url="${1%/}"
+
+    # Origin, or the same certification URL the guest stores, including a
+    # longer path such as /pckcert. Anything else is rejected so write_qcnl
+    # cannot append /sgx/certification/v4/ a second time.
+    if [[ "$url" =~ ^(https://[^/]+)(/sgx/certification/v[0-9]+.*)?$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    echo "Error: PCCS_URL must be an https origin or a .../sgx/certification/vN URL" >&2
+    return 1
+}
+
+# Print the configured PCCS URL when this host is already pointed at a site
+# cache. A localhost URL and a missing file are the local-PCCS case.
+site_qcnl_url() {
+    local conf="$1"
+    local url=""
+    local host=""
+
+    [ -f "$conf" ] || return 1
+    # qgsd reads JSON. A host configured before that still has PCCS_URL=.
+    url=$(sed -n 's/^[[:space:]]*"pccs_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$conf" | head -n 1)
+    if [ -z "$url" ]; then
+        url=$(sed -n 's/^PCCS_URL=//p' "$conf" | head -n 1 | tr -d '[:space:]')
+    fi
+    [ -n "$url" ] || return 1
+    host="${url#https://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    case "$host" in
+        localhost|127.0.0.1) return 1 ;;
+    esac
+    printf '%s\n' "$url"
+}
+
 get_current_kernel_log() {
     local kernel_log=""
 
@@ -52,9 +129,39 @@ get_current_kernel_log() {
 # Configuration variables
 # Intel PCS supports anonymous requests. A private subscription key is optional
 # (dedicated quota); never ship a shared key that may expire and cause HTTP 401.
+restore_pccs_env_from_sudo
 PCCS_API_KEY="${PCCS_API_KEY:-}"
 PCCS_PORT="8081"
-PCCS_URL="https://localhost:${PCCS_PORT}"
+# Empty PCCS_URL keeps the local LAZY PCCS. A value is the site PCCS origin
+# or the same full certification URL the guest stores. The suffix is stripped
+# so QCNL and the retrieval tool are not given the path twice.
+# A site URL also requires PCCS_CA_FILE and PCCS_USER_TOKEN.
+PCCS_CA_FILE="${PCCS_CA_FILE:-}"
+PCCS_USER_TOKEN="${PCCS_USER_TOKEN:-}"
+REMOTE_PCCS=0
+if [ -n "${PCCS_URL:-}" ]; then
+    PCCS_URL="$(normalize_remote_pccs_url "${PCCS_URL}")"
+    if [ -z "${PCCS_CA_FILE}" ] || [ ! -f "${PCCS_CA_FILE}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_CA_FILE is missing${NC}" >&2
+        exit 1
+    fi
+    if [ -z "${PCCS_USER_TOKEN}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_USER_TOKEN is missing${NC}" >&2
+        exit 1
+    fi
+    REMOTE_PCCS=1
+else
+    PCCS_URL="https://localhost:${PCCS_PORT}"
+    # A previous run may already have pointed QCNL at a site cache. Dropping
+    # PCCS_URL must not silently install a local PCCS that calls Intel PCS.
+    site_url=""
+    if site_url=$(site_qcnl_url /etc/sgx_default_qcnl.conf); then
+        echo -e "${RED}Error: this host already uses site PCCS ${site_url}, but PCCS_URL is unset.${NC}" >&2
+        echo "Refusing to install a local PCCS that calls Intel PCS." >&2
+        echo "Export PCCS_URL, PCCS_CA_FILE and PCCS_USER_TOKEN, or remove /etc/sgx_default_qcnl.conf to switch back." >&2
+        exit 1
+    fi
+fi
 # Intel PCS (upstream), used to tell a PCCS-side problem from a real
 # registration error when the local PCCS cannot serve a PCK certificate.
 INTEL_PCS_URL="https://api.trustedservices.intel.com/sgx/certification/v4"
@@ -331,6 +438,85 @@ verify_tdx_hardware() {
     fi
 }
 
+write_qcnl() {
+    local secure="false"
+    local api="${PCCS_URL%/}/sgx/certification/v4/"
+    if [ "$REMOTE_PCCS" -eq 1 ]; then
+        secure="true"
+    fi
+    # libsgx-dcap-default-qpl parses only this JSON object. A PCCS_URL= file
+    # is left unread and qgsd keeps its compiled-in localhost cache.
+    # pccs_api_version 3.1 is the QPL response format (raw DER CRLs, not the
+    # HEX DER of 3.0). The /sgx/certification/v4/ path is the certification
+    # API. Both values match Intel's sample sgx_default_qcnl.conf.
+    print_section_header "Configuring QCNL..."
+    cat > /etc/sgx_default_qcnl.conf << EOL
+{
+  "pccs_url": "${api}",
+  "use_secure_cert": ${secure},
+  "pccs_api_version": "3.1",
+  "retry_times": 6,
+  "retry_delay": 10,
+  "pck_cache_expire_hours": 168,
+  "verify_collateral_cache_expire_hours": 168
+}
+EOL
+    check_error "Failed to create QCNL configuration"
+}
+
+install_remote_pccs_ca() {
+    if [ -z "${PCCS_CA_FILE}" ] || [ ! -f "${PCCS_CA_FILE}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_CA_FILE is missing${NC}" >&2
+        exit 1
+    fi
+    if [ -z "${PCCS_USER_TOKEN}" ]; then
+        echo -e "${RED}Error: PCCS_URL is set but PCCS_USER_TOKEN is missing${NC}" >&2
+        exit 1
+    fi
+    # QCNL has no private CA path. USE_SECURE_CERT=true verifies the site
+    # through the system trust store, so the CA has to be installed there.
+    # Confirm this file authenticates this URL before it becomes a trust anchor.
+    print_section_header "Checking site PCCS certificate..."
+    if ! curl --cacert "${PCCS_CA_FILE}" -sS -o /dev/null \
+        --connect-timeout 15 --max-time 30 \
+        "${PCCS_URL}/sgx/certification/v4/"; then
+        echo -e "${RED}Error: could not authenticate ${PCCS_URL} with ${PCCS_CA_FILE}${NC}" >&2
+        exit 1
+    fi
+    print_section_header "Installing site PCCS CA..."
+    mkdir -p /usr/local/share/ca-certificates
+    cp "${PCCS_CA_FILE}" /usr/local/share/ca-certificates/pccs-site.crt
+    update-ca-certificates
+    check_error "Failed to install the site PCCS CA"
+}
+
+remove_site_pccs_ca() {
+    local cert="/usr/local/share/ca-certificates/pccs-site.crt"
+    if [ ! -f "$cert" ]; then
+        return 0
+    fi
+    print_section_header "Removing site PCCS CA..."
+    rm -f "$cert"
+    update-ca-certificates
+    check_error "Failed to remove the site PCCS CA"
+}
+
+pccs_secure_cert_flag() {
+    if [ "$REMOTE_PCCS" -eq 1 ]; then
+        echo true
+    else
+        echo false
+    fi
+}
+
+pccs_registration_token() {
+    if [ "$REMOTE_PCCS" -eq 1 ]; then
+        echo "${PCCS_USER_TOKEN}"
+    else
+        echo "${PCCS_PASSWORD}"
+    fi
+}
+
 # Configure PCCS: write its config + QCNL, install Node deps and SSL keys
 # (Intel-repo path only), and fix ownership. Grouped into one function to keep
 # the top-level flow readable.
@@ -378,18 +564,7 @@ configure_pccs() {
 }
 EOL
 
-    # Configure QCNL
-    print_section_header "Configuring QCNL..."
-    cat > /etc/sgx_default_qcnl.conf << EOL
-PCCS_URL=https://localhost:${PCCS_PORT}/sgx/certification/v4/
-USE_SECURE_CERT=false
-RETRY_TIMES=6
-RETRY_DELAY=10
-LOCAL_PCK_URL=http://localhost:${PCCS_PORT}/sgx/certification/v4/
-LOCAL_PCK_RETRY_TIMES=6
-LOCAL_PCK_RETRY_DELAY=10
-EOL
-    check_error "Failed to create QCNL configuration"
+    write_qcnl
 
     # On the Intel SGX repo path (Ubuntu >= 25.10, incl. 26.04) the sgx-dcap-pccs
     # package was installed with DEBIAN_FRONTEND=noninteractive, so its interactive
@@ -737,12 +912,12 @@ register_platform() {
         return 1
     fi
 
-    # Register with PCCS using password
+    # The tool puts -user_token on its command line. Omit the flag and answer
+    # the password prompt on stdin so the token is not visible in ps.
     echo -e "${GREEN}Registering with PCCS...${NC}"
-    PCKIDRetrievalTool \
-        -url "https://localhost:${PCCS_PORT}" \
-        -use_secure_cert false \
-        -user_token "${PCCS_PASSWORD}"
+    printf '%s\n' "$(pccs_registration_token)" | PCKIDRetrievalTool \
+        -url "${PCCS_URL}" \
+        -use_secure_cert "$(pccs_secure_cert_flag)"
 
     return $?
 }
@@ -764,8 +939,12 @@ get_pck_identity() {
 
 # HTTP code for this platform's PCK cert from the LOCAL PCCS (200 = available).
 pccs_pckcert_code() {
-    curl -ks -o /dev/null -w '%{http_code}' \
-        "${PCCS_URL}/sgx/certification/v4/pckcert?qeid=${QEID}&encrypted_ppid=${EPPID}&cpusvn=${CPUSVN}&pcesvn=${PCESVN}&pceid=${PCEID}"
+    local curl_tls=(-k)
+    if [ "$REMOTE_PCCS" -eq 1 ]; then
+        curl_tls=(--cacert "${PCCS_CA_FILE}")
+    fi
+    curl -s "${curl_tls[@]}" -o /dev/null -w '%{http_code}' \
+        "${PCCS_URL%/}/sgx/certification/v4/pckcert?qeid=${QEID}&encrypted_ppid=${EPPID}&cpusvn=${CPUSVN}&pcesvn=${PCESVN}&pceid=${PCEID}"
 }
 
 # HTTP code from Intel PCS directly, using the configured ApiKey. This bypasses
@@ -800,10 +979,15 @@ ensure_platform_registered() {
 
     # Try one (re)registration via PCCS, then recheck.
     echo "PCK cert not in PCCS yet, attempting registration..."
-    PCKIDRetrievalTool -url "$PCCS_URL" -use_secure_cert false -user_token "$PCCS_PASSWORD" || true
+    printf '%s\n' "$(pccs_registration_token)" | PCKIDRetrievalTool -url "$PCCS_URL" -use_secure_cert "$(pccs_secure_cert_flag)" || true
     if [ "$(pccs_pckcert_code)" = "200" ]; then
         echo -e "${SUCCESS} Platform registered (PCK cert now in PCCS)${NC}"
         return 0
+    fi
+
+    if [ "$REMOTE_PCCS" -eq 1 ]; then
+        echo -e "${FAILURE} Site PCCS did not serve the PCK cert after registration.${NC}"
+        return 1
     fi
 
     # Still failing through PCCS. Ask Intel PCS directly to tell a PCCS problem
@@ -914,6 +1098,16 @@ rm -f /etc/sgx_default_qcnl.conf
 # Install packages
 print_section_header "Installing packages..."
 
+attestation_packages=(
+    tdx-qgs
+    libsgx-dcap-default-qpl
+    sgx-ra-service
+    sgx-pck-id-retrieval-tool
+)
+if [ "$REMOTE_PCCS" -eq 0 ]; then
+    attestation_packages=(sgx-dcap-pccs "${attestation_packages[@]}")
+fi
+
 if [ "$USE_INTEL_REPO" -eq 1 ]; then
     # Intel SGX repo: install attestation packages directly.
     # Top-level packages only; lib* deps (urts, enclave-common, pce/tdx-logic,
@@ -925,45 +1119,50 @@ if [ "$USE_INTEL_REPO" -eq 1 ]; then
     # DEBIAN_FRONTEND=noninteractive: sgx-dcap-pccs postinst otherwise launches
     # an interactive install.sh; noninteractive makes it skip that (we write the
     # PCCS config ourselves below) and the package configures cleanly.
-    DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        sgx-dcap-pccs \
-        tdx-qgs \
-        libsgx-dcap-default-qpl \
-        sgx-ra-service \
-        sgx-pck-id-retrieval-tool
+    # A site PCCS_URL skips sgx-dcap-pccs: this host must not run its own cache.
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "${attestation_packages[@]}"
     check_error "Failed to install packages"
 else
     # Install the same host attestation components used by Canonical, but do it
     # directly and without their global PPA pin or --allow-downgrades.
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove \
-        sgx-dcap-pccs \
-        tdx-qgs \
-        libsgx-dcap-default-qpl \
-        sgx-ra-service \
-        sgx-pck-id-retrieval-tool
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "${attestation_packages[@]}"
     check_error "Failed to install attestation packages"
 fi
 
-# Configure PCCS (config + QCNL + npm/SSL + permissions); defined above.
-configure_pccs
+if [ "$REMOTE_PCCS" -eq 1 ]; then
+    install_remote_pccs_ca
+    write_qcnl
+    print_section_header "Enabling quote generation..."
+    systemctl enable qgsd
+    systemctl daemon-reload
+else
+    # A switch back to the local cache must drop the site trust anchor.
+    remove_site_pccs_ca
+    # Configure PCCS (config + QCNL + npm/SSL + permissions); defined above.
+    configure_pccs
 
-# Enable and start services
-print_section_header "Enabling and starting services..."
-systemctl enable pccs qgsd mpa_registration_tool
-systemctl daemon-reload
+    # Enable and start services
+    print_section_header "Enabling and starting services..."
+    systemctl enable pccs qgsd mpa_registration_tool
+    systemctl daemon-reload
 
-# Start PCCS first. Use restart (not start): if pccs is already running from a
-# previous run / boot it would keep its stale in-memory config and ignore the
-# freshly written default.json (e.g. an updated ApiKey), causing 401s from Intel
-# PCS. restart forces it to reload the current config.
-print_section_header "Starting PCCS..."
-systemctl restart pccs
-wait_for_service pccs
-check_error "Failed to start PCCS"
-sleep 5
+    # Start PCCS first. Use restart (not start): if pccs is already running from a
+    # previous run / boot it would keep its stale in-memory config and ignore the
+    # freshly written default.json (e.g. an updated ApiKey), causing 401s from Intel
+    # PCS. restart forces it to reload the current config.
+    print_section_header "Starting PCCS..."
+    systemctl restart pccs
+    wait_for_service pccs
+    check_error "Failed to start PCCS"
+    sleep 5
+fi
 
 # Get platform info and register
-cd /opt/intel/sgx-dcap-pccs/
+if [ "$REMOTE_PCCS" -eq 1 ]; then
+    cd /tmp
+else
+    cd /opt/intel/sgx-dcap-pccs/
+fi
 print_section_header "Running PCKIDRetrievalTool..."
 rm -f pckid_retrieval.csv
 PCKIDRetrievalTool
@@ -990,12 +1189,17 @@ if [ "$(stat -Lc '%a %U:%G' /run/tdx-qgs/qgs.socket)" != "660 qgsd:qgsd" ]; then
         /run/tdx-qgs/qgs.socket >&2
     exit 1
 fi
-systemctl restart mpa_registration_tool
+if [ "$REMOTE_PCCS" -eq 0 ]; then
+    systemctl restart mpa_registration_tool
+fi
 
 # Check services status
 print_section_header "Checking services status..."
-# Check PCCS and QGSD status
-for service in pccs qgsd; do
+status_services=(qgsd)
+if [ "$REMOTE_PCCS" -eq 0 ]; then
+    status_services=(pccs qgsd)
+fi
+for service in "${status_services[@]}"; do
     echo -e "\n${YELLOW}${service} Status:${NC}"
     if ! systemctl is-active --quiet $service; then
         echo -e "${RED}Error: $service is not running${NC}"
@@ -1007,14 +1211,16 @@ for service in pccs qgsd; do
     fi
 done
 
-# Separately handle mpa_registration_tool since it's expected to exit
-echo -e "\n${YELLOW}mpa_registration_tool Status:${NC}"
-if systemctl is-enabled --quiet mpa_registration_tool; then
-    echo -e "${GREEN}mpa_registration_tool was properly configured${NC}"
-    systemctl status mpa_registration_tool --no-pager || true
-else
-    echo -e "${RED}Error: mpa_registration_tool is not properly configured${NC}"
-    exit 1
+if [ "$REMOTE_PCCS" -eq 0 ]; then
+    # Separately handle mpa_registration_tool since it's expected to exit
+    echo -e "\n${YELLOW}mpa_registration_tool Status:${NC}"
+    if systemctl is-enabled --quiet mpa_registration_tool; then
+        echo -e "${GREEN}mpa_registration_tool was properly configured${NC}"
+        systemctl status mpa_registration_tool --no-pager || true
+    else
+        echo -e "${RED}Error: mpa_registration_tool is not properly configured${NC}"
+        exit 1
+    fi
 fi
 
 # All components installed and started — confirm the platform is registered.
