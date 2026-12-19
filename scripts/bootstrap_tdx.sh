@@ -9,15 +9,27 @@ source_common() {
 
 usage() {
     cat <<EOF
-Usage: sudo $0 [--gpu-mode auto|cc|ppcie]
+Usage: $0 [--gpu-mode auto|cc|ppcie]
 
   auto    Detect the platform from PCI/VPD data (default).
   cc      Force regular CC mode (standalone/PCIe GPUs and Blackwell NVLink).
   ppcie   Force Protected PCIe mode (Hopper NVSwitch multi-GPU only).
 
-Intel PCS uses anonymous access by default. To use your own subscription key:
+The script re-execs itself through sudo and keeps PCCS_URL, PCCS_CA_FILE,
+PCCS_USER_TOKEN and PCCS_API_KEY. A plain sudo drops those variables; if that
+happens the setup still reads them back from the sudo process. Leaving
+PCCS_URL unset installs a local PCCS.
+
+Site PCCS (origin or the full .../sgx/certification/v4/ URL):
+  export PCCS_URL=https://pccs.example:8081
+  export PCCS_CA_FILE=/path/to/pccs-ca.crt
+  export PCCS_USER_TOKEN=<token>
+  $0 [--gpu-mode auto|cc|ppcie]
+
+Intel PCS uses anonymous access by default. To use your own subscription key
+with a local PCCS:
   export PCCS_API_KEY=<your-key>
-  sudo --preserve-env=PCCS_API_KEY $0 [--gpu-mode auto|cc|ppcie]
+  $0 [--gpu-mode auto|cc|ppcie]
 EOF
 }
 
@@ -53,16 +65,15 @@ parse_args() {
 }
 
 bootstrap() {
+    # sudo without --preserve-env would drop PCCS_URL and the setup would
+    # silently install a local PCCS. Re-exec so the site PCCS variables survive.
+    if [ "$(id -u)" -ne 0 ]; then
+        exec sudo --preserve-env=PCCS_URL,PCCS_CA_FILE,PCCS_USER_TOKEN,PCCS_API_KEY -- "$0" "$@"
+    fi
+
     parse_args "$@"
     check_os_version "24.04"
     get_supported_ubuntu_version || return 1
-
-    # Check if the script is running as root
-    print_section_header "Privilege Check"
-    if [ "$(id -u)" -ne 0 ]; then
-        echo "This script must be run as root. Please run with sudo."
-        exit 1
-    fi
 
     # Install the pinned Canonical HWE kernel, project TDX QEMU and host
     # attestation runtime.
