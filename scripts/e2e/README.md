@@ -232,3 +232,13 @@ browser variables described above. The browser maps NAME.test to that
 loopback port, performs the real HTTPS fetch and verifies the signed
 bundle and embedded evidence. Debug roots are expected to be untrusted.
 Stop the fixture and remove the private lab directory after use.
+
+### Stock recovery check
+
+After a successful stock check, run `python3 recover.py tdx2` for an SNP
+seed or `python3 recover.py snp2` for a TDX seed. Use a disposable cluster
+only. The helper validates the run ID, roles, node names and shared key,
+restarts the seed Authority, stages measurement inputs again, and restarts
+the selected worker sync. It requires a different leaf serial, a valid
+chain, the same swarm key and four database members. This checks service
+recovery within the same boot. A fresh debug boot creates new state.

@@ -1,5 +1,8 @@
 # Stage 8 attestation checks, 2026-12-29
 
+See the [build 546 hardware follow-up](results-build-546.md) for subsequent
+boot, enrollment, recovery and browser tests.
+
 **Partial hardware coverage.** The two shared hosts were inspected only.
 Before and after the checks, three SNP and six TDX guests retained the same
 host boot IDs, process IDs and start times. No host configuration, network,

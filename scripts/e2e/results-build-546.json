@@ -1,0 +1,346 @@
+{
+  "matrix": [
+    {
+      "authority": "snp1",
+      "client": "snp2",
+      "authorityProfile": "online",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp1",
+      "client": "tdx1",
+      "authorityProfile": "online",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp1",
+      "client": "tdx2",
+      "authorityProfile": "online",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp1",
+      "client": "snp2",
+      "authorityProfile": "online",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp2",
+      "client": "snp1",
+      "authorityProfile": "site",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp2",
+      "client": "tdx1",
+      "authorityProfile": "site",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp2",
+      "client": "tdx2",
+      "authorityProfile": "site",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "snp2",
+      "client": "snp1",
+      "authorityProfile": "site",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx1",
+      "client": "snp1",
+      "authorityProfile": "online",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx1",
+      "client": "snp2",
+      "authorityProfile": "online",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx1",
+      "client": "tdx2",
+      "authorityProfile": "online",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx1",
+      "client": "tdx2",
+      "authorityProfile": "online",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx2",
+      "client": "snp1",
+      "authorityProfile": "site",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx2",
+      "client": "snp2",
+      "authorityProfile": "site",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx2",
+      "client": "tdx1",
+      "authorityProfile": "site",
+      "clientProfile": "online",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    },
+    {
+      "authority": "tdx2",
+      "client": "tdx1",
+      "authorityProfile": "site",
+      "clientProfile": "site",
+      "enrolled": true,
+      "reconnected": true,
+      "status": "PASS"
+    }
+  ],
+  "replicationSeeds": [
+    "snp1",
+    "tdx1"
+  ],
+  "bootClusters": [
+    {
+      "seed": "snp1",
+      "members": [
+        "snp1",
+        "snp2",
+        "tdx1",
+        "tdx2"
+      ],
+      "replication": "PASS",
+      "checks": [
+        {
+          "authority": "snp1",
+          "client": "snp2",
+          "clientEvidence": {
+            "platform": "snp",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "generation": "Genoa"
+          },
+          "authorityEvidence": {
+            "platform": "snp",
+            "mode": "site",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": true,
+            "generation": "Genoa"
+          }
+        },
+        {
+          "authority": "snp1",
+          "client": "tdx1",
+          "clientEvidence": {
+            "platform": "tdx",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "tcb": "OutOfDate"
+          },
+          "authorityEvidence": {
+            "platform": "snp",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "generation": "Genoa"
+          }
+        },
+        {
+          "authority": "snp1",
+          "client": "tdx2",
+          "clientEvidence": {
+            "platform": "tdx",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "tcb": "OutOfDate"
+          },
+          "authorityEvidence": {
+            "platform": "snp",
+            "mode": "site",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": true,
+            "generation": "Genoa"
+          }
+        }
+      ],
+      "profiles": {
+        "snp1": "online",
+        "snp2": "site",
+        "tdx1": "online",
+        "tdx2": "site"
+      }
+    },
+    {
+      "seed": "tdx1",
+      "members": [
+        "snp1",
+        "snp2",
+        "tdx1",
+        "tdx2"
+      ],
+      "replication": "PASS",
+      "checks": [
+        {
+          "authority": "tdx1",
+          "client": "snp1",
+          "clientEvidence": {
+            "platform": "snp",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "generation": "Genoa"
+          },
+          "authorityEvidence": {
+            "platform": "tdx",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "tcb": "OutOfDate"
+          }
+        },
+        {
+          "authority": "tdx1",
+          "client": "snp2",
+          "clientEvidence": {
+            "platform": "snp",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "generation": "Genoa"
+          },
+          "authorityEvidence": {
+            "platform": "tdx",
+            "mode": "site",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": true,
+            "tcb": "OutOfDate"
+          }
+        },
+        {
+          "authority": "tdx1",
+          "client": "tdx2",
+          "clientEvidence": {
+            "platform": "tdx",
+            "mode": "online",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": null,
+            "tcb": "OutOfDate"
+          },
+          "authorityEvidence": {
+            "platform": "tdx",
+            "mode": "site",
+            "integrity": true,
+            "crl": true,
+            "measurementBytes": 32,
+            "reportData": true,
+            "tamperRejected": true,
+            "swappedCaRejected": true,
+            "tcb": "OutOfDate"
+          }
+        }
+      ],
+      "profiles": {
+        "snp1": "online",
+        "snp2": "site",
+        "tdx1": "online",
+        "tdx2": "site"
+      }
+    }
+  ]
+}
