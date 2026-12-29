@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Isolated test coordinator. SSH aliases snp and tdx must be pinned in RUN/ssh."""
+
+import json
+import os
+import secrets
+import shlex
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+base = Path(__file__).resolve().parent
+r = Path(os.environ["E2E_RUN"]).resolve()
+os.umask(0o077)
+if (
+    r.stat().st_mode & 0o077
+    or r.stat().st_uid != os.getuid()
+    or shlex.quote(str(r)) != str(r)
+):
+    raise ValueError("Use a private coordinator directory with a shell-safe path")
+
+
+def ssh(h, cmd, **kw):
+    return sp.run(["ssh", "-F", r / "ssh", h, cmd], check=True, **kw)
+
+
+def host(h, act, *args):
+    return (
+        ssh(
+            h,
+            shlex.join(["python3", "-", tag, h, act, *args]),
+            input=(base / "host.py").read_bytes(),
+            stdout=sp.PIPE,
+        )
+        .stdout.decode()
+        .strip()
+    )
+
+
+def status(h, pre=False):
+    st = json.loads(host(h, "preflight" if pre else "status"))
+    f = r / (h + ".json")
+    if not f.exists():
+        if not pre:
+            raise ValueError("Run preflight first")
+        f.write_text(json.dumps(st))
+    before = json.loads(f.read_text())
+    if (
+        st["boot"] != before["boot"]
+        or not before["guests"].items() <= st["guests"].items()
+    ):
+        raise RuntimeError("Baseline changed: " + h)
+    print(
+        h,
+        len(st["guests"]),
+        "QEMU, original PIDs and start times intact",
+        st["available"],
+        "GiB available",
+        st["slots"],
+        "slots free",
+        flush=True,
+    )
+
+
+def config(h, n):
+    ip = ("2" if h == "tdx" else "1") + n
+    cfg = {
+        "swarm_db": {
+            "node_name": h + n,
+            "advertise_addr": "10.77.0." + ip,
+            "bootstrap": True,
+            "join_addresses": [],
+        },
+        "pki_authority": {"networkID": tag, "caBundle": "", "servers": []},
+    }
+    if n == "2":
+        cfg["attestation"] = {
+            "snp": {
+                "kdsUrl": "https://kds.test",
+                "kdsCaPem": (r / "kds.pem").read_text(),
+            },
+            "tdx": {
+                "pccsUrl": "https://pccs.test",
+                "pccsCaPem": (r / "pccs.pem").read_text(),
+            },
+        }
+    if n == "1":
+        ssh(h, "touch " + folder + "/online-10.77.0." + ip)
+    file = r / (h + n + ".yaml")
+    if file.exists():
+        cfg = yaml.safe_load(file.read_text())
+    path = folder + "/cfg" + n
+    ssh(
+        h,
+        f"mkdir -m700 -p {path}/swarm; cat >{path}/swarm/config.yaml",
+        input=yaml.safe_dump(cfg).encode(),
+    )
+    ssh(h, f"cat >{path}/authorized_keys", input=(r / "guest.pub").read_bytes())
+
+
+def guest(h, n, cmd):
+    ip = ("2" if h == "tdx" else "1") + n
+    pid = int(host(h, "pid"))
+    proxy = f"ssh -F {r}/ssh {h} sudo -n nsenter -t {pid} -n nc %h %p"
+    return sp.run(
+        [
+            "ssh",
+            "-i",
+            r / "guest",
+            "-F",
+            "/dev/null",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            "UserKnownHostsFile=" + str(r / "known"),
+            "-o",
+            "ConnectTimeout=6",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ProxyCommand=" + proxy,
+            "root@10.77.0." + ip,
+            cmd,
+        ],
+        check=True,
+    )
+
+
+if __name__ == "__main__":
+    action, *args = sys.argv[1:]
+    if action == "preflight" and not (r / "tag").exists():
+        (r / "tag").write_text("e7-" + secrets.token_hex(6))
+    tag = (r / "tag").read_text()
+    import re
+
+    if not re.fullmatch("e7-[0-9a-f]{12}", tag):
+        raise ValueError()
+    folder = "sp-attestation-e2e/" + tag
+    if action == "test":
+        for h in ("snp", "tdx"):
+            status(h)
+        try:
+            sp.run([sys.executable, base / "matrix.py"], check=True)
+        finally:
+            for h in ("snp", "tdx"):
+                status(h)
+        sys.exit()
+    hosts = [args.pop(0)] if args else ["snp", "tdx"]
+    for h in hosts:
+        if h not in ("tdx", "snp"):
+            raise ValueError()
+        if action in ("status", "preflight"):
+            status(h, action == "preflight")
+        elif action == "prepare":
+            status(h, True)
+            ssh(
+                h,
+                f"umask 077; mkdir -p sp-attestation-e2e && mkdir {folder} && printf %s {tag} >{folder}/owner",
+            )
+            host(h, "net")
+        elif action == "net":
+            host(h, "net")
+        elif action == "upload":
+            status(h, True)
+            with (r / "bundle.tar").open("rb") as f:
+                ssh(
+                    h, f"cd {folder} && umask 077 && tar -xf - --no-same-owner", stdin=f
+                )
+            host(h, "verify")
+        elif action in ("start", "resume", "stop"):
+            n = args[0]
+            if n not in ("1", "2"):
+                raise ValueError()
+            status(h, True)
+            if action == "start":
+                config(h, n)
+            print(host(h, action, n))
+            time.sleep(4)
+            status(h)
+        elif action == "guest" and args[0] in ("1", "2"):
+            guest(h, *args)
+        elif action == "cleanup":
+            host(h, "cleanup")
+            status(h)
+        else:
+            raise ValueError(action)

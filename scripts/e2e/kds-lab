@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "${E2E_RUN:?}"
+tag=$(cat tag)
+[[ $tag =~ ^e7-[0-9a-f]{12}$ ]]
+if [[ $1 == stop ]]; then
+  for mode in online offline pending; do
+    if [[ -s $mode.cid ]]; then
+      id=$(cat "$mode.cid")
+      [[ $id =~ ^[0-9a-f]{64}$ ]]
+      if [[ $(docker inspect --format '{{.Name}}' "$id" 2>/dev/null || true) == "/$tag-$mode" ]]; then docker stop "$id"; fi
+    fi
+  done
+  exit
+fi
+[[ $1 == start ]]
+mkdir tls
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=kds.test -addext 'subjectAltName=DNS:kds.test,IP:127.0.0.1' -keyout tls/server.key -out tls/server.crt 2>/dev/null
+openssl rand -hex 32 >token
+cp tls/server.crt kds.pem
+python3 - "${KDS_CONFIG:?}" <<'PY'
+import sys, yaml, hashlib
+from pathlib import Path
+cfg=yaml.safe_load(Path(sys.argv[1]).read_text())
+cfg['admin']['tokenHash']=hashlib.sha512(Path('token').read_text().strip().encode()).hexdigest()
+cfg['amd']['products']=['Genoa']
+for mode in ('online','offline'):
+    cfg['mode']=mode
+    Path(mode+'.yaml').write_text(yaml.safe_dump(cfg))
+PY
+# Parent run directory is mode 0700. Container uid 1000 must read these mounts.
+chmod 755 tls
+chmod 644 tls/server.{key,crt} online.yaml offline.yaml
+for mode in online offline pending; do
+  cfg=$mode
+  if [[ $mode == pending ]]; then cfg=offline; fi
+  docker run -d --rm --name "$tag-$mode" --tmpfs /var/lib/snp-cached-kds:uid=1000,gid=1000 -p 127.0.0.1::8443 -v "$PWD/tls:/etc/snp-cached-kds/tls:ro" -v "$PWD/$cfg.yaml:/etc/snp-cached-kds/config.yaml:ro" ghcr.io/super-protocol/snp-cached-kds:0.1.0 >"$mode.cid"
+  docker port "$tag-$mode" 8443 | cut -d: -f2 >"$mode.port"
+done
+cp offline.port kds.port

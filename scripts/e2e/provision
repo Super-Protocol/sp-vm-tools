@@ -1,0 +1,19 @@
+#!/bin/bash
+# Install only in disposable guests. Run once per guest after bootstrap.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${E2E_RUN:?}"
+case "$1" in
+  snp[12]) dns=1 ;;
+  tdx[12]) dns=2 ;;
+  *) exit 2 ;;
+esac
+vm=$1
+guest() { "$here/e2e-attestation" guest "${vm:0:3}" "${vm:3}" "$1"; }
+guest "set -eu; test \"\$(cat /etc/swarm/swarm-network-type)\" = untrusted; systemctl is-active --quiet swarm-db; printf 'nameserver 10.77.0.$dns\\noptions timeout:1 attempts:1\\n' >/etc/resolv.conf"
+tar cf - OVMF_AMD.fd vm.json kds.pem pccs.pem -C "$here" evidence.mjs authority.py authority.sh -C "${SWARM_CLOUD:?}/services/pki-authority" helpers.py pki-authority-template.yaml |
+  guest "set -eu; umask 077; mkdir -p /tmp/e7; cd /tmp/e7; tar xf -; ln -sfn /usr/local/lib/pki-components/node_modules node_modules; node evidence.mjs seed; node evidence.mjs generate ${vm:0:3} online $vm"
+guest "cd /tmp/e7; tar cf - $vm.bin $vm.nonce" | tar xf -
+guest 'set -eu; cd /tmp/e7; umask 077; cat >image.tar.gz; timeout 180 podman load -i image.tar.gz >image.log 2>&1; python3 authority.py >render.log; systemd-run --unit=e7-authority --collect --working-directory=/tmp/e7 /bin/bash /tmp/e7/authority.sh' <authority.tar.gz
+guest 'for i in {1..30}; do if curl -fsS -o /dev/null http://127.0.0.1:8000/healthcheck 2>/dev/null; then cat /tmp/e7/storage/basic_ca.pem; exit 0; fi; sleep 1; done; exit 1' >"$vm.pem"
