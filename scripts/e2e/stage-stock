@@ -1,0 +1,31 @@
+#!/bin/bash
+# Prestage deployment inputs during debug boot. The guest owns all service starts.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${E2E_RUN:?}"
+vm=$1
+case "$vm" in
+  snp[12]) dns=1 ;;
+  tdx[12]) dns=2 ;;
+  *) exit 2 ;;
+esac
+test -s stock.json
+test -s catalog.tar
+test -s authority.tar.gz
+guest() { "$here/e2e-attestation" guest "${vm:0:3}" "${vm:3}" "$1"; }
+for i in {1..70}; do
+  if guest 'test -f /etc/swarm/swarm-network-type' 2>/dev/null; then break; fi
+  sleep 3
+done
+guest "set -eu; test \"\$(cat /etc/swarm/swarm-network-type)\" = untrusted
+printf 'nameserver 10.77.0.$dns\\noptions timeout:1 attempts:1\\n' >/etc/resolv.conf
+mkdir -p /etc/swarm-services /tmp/e7
+tar xf - --no-same-owner -C /etc/swarm-services
+test -x /etc/swarm-services/pki-authority/main.py" <catalog.tar
+tar cf - OVMF_AMD.fd vm.json kds.pem pccs.pem -C "$here" evidence.mjs |
+  guest "set -eu; cd /tmp/e7; tar xf -; ln -sfn /usr/local/lib/pki-components/node_modules node_modules; node evidence.mjs seed; node evidence.mjs generate ${vm:0:3} online $vm"
+guest "cd /tmp/e7 && tar cf - $vm.bin $vm.nonce" | tar xf -
+guest 'set -eu; umask 077; cat >/tmp/e7/image.gz
+timeout 180 podman load -i /tmp/e7/image.gz >/tmp/e7/load.log 2>&1
+podman image exists ghcr.io/super-protocol/tee-pki-authority-service:v5.3.3-amd-air-gapped.6' <authority.tar.gz

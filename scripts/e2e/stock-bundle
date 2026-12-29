@@ -1,0 +1,11 @@
+#!/bin/bash
+# Keep the VM key inside the disposable guest. Only the signed test bundle leaves it.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+cd "${E2E_RUN:?}"
+vm=$1
+[[ $vm =~ ^(snp|tdx)[12]$ ]]
+tar cf - site.pem -C "$here" stock-bundle.cjs |
+  "$here/e2e-attestation" guest "${vm:0:3}" "${vm:3}" "cd /tmp/e7 && tar xf - && node stock-bundle.cjs $vm" >"$vm.bundle"
+jq -er '.certChain[-1]' "$vm.bundle" >"$vm.pem"

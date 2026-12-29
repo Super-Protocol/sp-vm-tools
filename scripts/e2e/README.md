@@ -181,3 +181,54 @@ HTTPS without Playwright route interception, requires a valid Phase 1 result
 and compares its root to NAME.pem before accepting the Phase 2 result.
 The launch measurement files are still preloaded. Browser trust belongs
 in a disposable profile only.
+
+### Reproducing stock deployment with preloaded inputs
+
+The following helper commands assume you are in scripts/e2e and E2E_RUN
+points to a private run directory. Keep the four-guest network and the
+coordinator services isolated. Use the same on-disk bundle for all guests.
+No private key from any VM is needed by the coordinator.
+
+1. Produce catalog.tar with
+   `python3 make-catalog.py /path/to/services-amd-air-gapped.zip SHA256`.
+   Use the expected digest from the trusted build. Provide authority.tar.gz
+   with the pinned Docker image, vm.json, OVMF_AMD.fd and both site PEMs.
+   Leave tags.services empty when supplying the catalog this way.
+2. Run `./stage-stock NAME` immediately after each guest start. It waits
+   for SSH and installs the catalog, DNS, measurement inputs and local
+   Podman image during debug boot. The guest boot units own enrollment,
+   placement and service starts. A slow transfer may require waiting for
+   the guest's automated retries. No secondary DB or Authority is created.
+3. When the seed Authority passes its health check, run
+   `./stage-authority-inputs NAME` before enrolling workers. Repeat for
+   each Authority used in the supplemental matrix and after its container
+   is recreated. The container has its own measurement cache. Copying
+   asset and ovmf leaves its collateral caches untouched. Missing input
+   files can cause a GitHub access attempt during SNP verification.
+4. Perform the stock checks described above. Keep the stock traffic logs
+   before running supplemental profile switches. For an additional direct
+   enrollment matrix against the four stock Authorities, copy each public
+   guest vm_ca.pem to NAME.pem via the guest command, then run
+   `./e2e-attestation test`. This extra matrix runs the actual sync CLI
+   with separate output directories and temporarily changes a peer's
+   vendor allowlist. It is separate from the stock boot checks.
+   With both seed reports and all four case files in one results directory,
+   `python3 summarize.py --stock` validates the combined results.
+
+### Live browser fixture
+
+Create a short-lived lab TLS certificate covering the tested NAME.test
+hostnames in site.pem and site.key. Trust it and the site service CAs only
+in a disposable browser profile. With the guest ready, use
+`./stock-bundle NAME` to sign a test deployment statement with the existing
+guest device key inside the guest. The statement binds the HTTPS leaf
+fingerprint and a digest of vm.json. Only the public chain and signed
+statement return to the coordinator. This fixture exercises browser
+verification without requiring a deployed customer workload.
+
+From the run directory, start `node /path/to/site.cjs` on loopback. Run
+`LIVE_HTTPS=1 SITE_PORT=28443 node /path/to/browser.cjs NAME` with the
+browser variables described above. The browser maps NAME.test to that
+loopback port, performs the real HTTPS fetch and verifies the signed
+bundle and embedded evidence. Debug roots are expected to be untrusted.
+Stop the fixture and remove the private lab directory after use.

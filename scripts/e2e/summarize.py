@@ -1,12 +1,13 @@
 """Validate all profile pairs, then emit a sanitized summary for CI."""
 
+import argparse
 import itertools
 import json
 import os
 from pathlib import Path
 
 
-def summarize(run):
+def summarize(run, stock=False):
     guests = ["snp1", "snp2", "tdx1", "tdx2"]
     expected = set(
         itertools.product(
@@ -60,6 +61,43 @@ def summarize(run):
     if expected:
         raise ValueError("Incomplete matrix")
     for seed in ("snp1", "tdx1"):
+        if stock:
+            data = json.loads((run / (seed + "-stock.json")).read_text())
+            if (
+                data["seed"] != seed
+                or data["members"] != guests
+                or data["replication"] != "PASS"
+                or len(data["checks"]) != 3
+                or {v["client"] for v in data["checks"]} != set(guests) - {seed}
+            ):
+                raise ValueError("Incomplete boot cluster")
+            for check in data["checks"]:
+                for field, peer, verifier in (
+                    ("authorityEvidence", seed, check["client"]),
+                    ("clientEvidence", check["client"], seed),
+                ):
+                    evidence = check[field]
+                    if (
+                        check["authority"] != seed
+                        or evidence["platform"] != peer[:3]
+                        or evidence["mode"] != data["profiles"][verifier]
+                        or evidence["measurementBytes"] != 32
+                        or not all(
+                            evidence[k] is True
+                            for k in (
+                                "integrity",
+                                "crl",
+                                "reportData",
+                                "tamperRejected",
+                            )
+                        )
+                        or (
+                            evidence["mode"] == "site"
+                            and evidence["swappedCaRejected"] is not True
+                        )
+                    ):
+                        raise ValueError("Incomplete stock CPU verification")
+            continue
         data = json.loads((run / (seed + "-mixed.json")).read_text())
         if (
             data["authority"] != seed
@@ -72,4 +110,13 @@ def summarize(run):
 
 
 if __name__ == "__main__":
-    print(json.dumps(summarize(Path(os.environ["E2E_RUN"])), indent=2))
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--stock",
+        action="store_true",
+        help="Require both stock bootstrap reports instead of secondary DB results",
+    )
+    args = parser.parse_args()
+    print(
+        json.dumps(summarize(Path(os.environ["E2E_RUN"]), stock=args.stock), indent=2)
+    )

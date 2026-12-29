@@ -7,6 +7,8 @@ const fs = require("node:fs"),
 const read = (f) => fs.readFileSync(f, "utf8").trim();
 const ext = process.env.EXTENSION;
 const live = process.env.LIVE_HTTPS === "1";
+const sitePort = Number(process.env.SITE_PORT || 443);
+assert(Number.isInteger(sitePort) && sitePort > 0 && sitePort <= 65535);
 (async () => {
   const c = await chromium.launchPersistentContext(
     process.cwd() + "/browser/profile",
@@ -18,7 +20,7 @@ const live = process.env.LIVE_HTTPS === "1";
         "--load-extension=" + ext,
         "--no-proxy-server",
         live
-          ? "--host-resolver-rules=MAP *.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+          ? `--host-resolver-rules=MAP *.test 127.0.0.1:${sitePort}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`
           : "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         "--disable-background-networking",
       ],

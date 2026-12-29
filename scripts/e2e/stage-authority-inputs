@@ -1,0 +1,14 @@
+#!/bin/bash
+# Preload only the measurement inputs. Keep each Authority's own collateral cache.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+vm=$1
+[[ $vm =~ ^(snp|tdx)[12]$ ]]
+test -s "${E2E_RUN:?}/stock.json"
+"$here/e2e-attestation" guest "${vm:0:3}" "${vm:3}" 'set -eu
+test "$(cat /etc/swarm/swarm-network-type)" = untrusted
+systemctl is-active --quiet pki-authority
+podman exec pki-authority mkdir -p /tmp/snp-mrenclave-cache
+cd /tmp/snp-mrenclave-cache
+for dir in asset ovmf; do podman cp "$dir" pki-authority:/tmp/snp-mrenclave-cache/; done
+podman exec pki-authority sh -c "du -sh /tmp/snp-mrenclave-cache/asset /tmp/snp-mrenclave-cache/ovmf"'

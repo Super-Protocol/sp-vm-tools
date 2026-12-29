@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess as sp
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -39,11 +40,38 @@ def check_traffic(run, profiles, address):
             raise ValueError("No site collateral traffic observed for " + vm)
 
 
+def validate_bundle(ca):
+    """The enrollment endpoint returns the device subroot and one root."""
+    certs = re.findall(
+        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", ca, re.DOTALL
+    )
+    if not certs or "".join(ca.split()) != "".join("".join(certs).split()):
+        raise ValueError("Invalid CA bundle")
+    with TemporaryDirectory() as work:
+        paths, roots = [], []
+        for n, pem in enumerate(certs):
+            path = Path(work) / f"{n}.pem"
+            path.write_text(pem + "\n")
+            names = sp.check_output(
+                ["openssl", "x509", "-in", path, "-noout", "-subject", "-issuer"],
+                text=True,
+            ).splitlines()
+            if names[0].partition("=")[2] == names[1].partition("=")[2]:
+                roots.append(path)
+            paths.append(path)
+        if len(roots) != 1:
+            raise ValueError("Expected one cluster root")
+        sp.run(
+            ["openssl", "verify", "-check_ss_sig", "-trusted", roots[0], *paths],
+            check=True,
+            stdout=sp.DEVNULL,
+        )
+
+
 def join_config(config, seed, ip, ca):
     if seed not in GUESTS or config["swarm_db"]["node_name"] == seed:
         raise ValueError("Invalid seed")
-    if ca.count("-----BEGIN CERTIFICATE-----") != 1:
-        raise ValueError("Expected one cluster root")
+    validate_bundle(ca)
     config["swarm_db"].update(bootstrap=False, join_addresses=[ip + ":7946"])
     config["pki_authority"].update(servers=[ip + ":9443"], caBundle=ca)
     return config
@@ -118,6 +146,7 @@ def main():
     ca = guest(
         seed, "curl -kfSs --max-time 10 https://127.0.0.1:9443/api/v1/pki/certs/ca"
     )
+    validate_bundle(ca.decode())
     root = run / "cluster-root.pem"
     if root.exists() and root.read_bytes() != ca:
         raise ValueError("Cluster root changed")
