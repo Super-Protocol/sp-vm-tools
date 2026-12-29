@@ -1,4 +1,4 @@
-// Feed a real guest root through the installed extension's Phase-1 cache.
+// LIVE_HTTPS=1 exercises the actual site. Default runs isolate Phase 2 with a seeded root.
 // The service worker performs Phase 2, including actual WASM and collateral requests.
 const { chromium } = require("playwright-core");
 const fs = require("node:fs"),
@@ -6,6 +6,7 @@ const fs = require("node:fs"),
   assert = require("node:assert/strict");
 const read = (f) => fs.readFileSync(f, "utf8").trim();
 const ext = process.env.EXTENSION;
+const live = process.env.LIVE_HTTPS === "1";
 (async () => {
   const c = await chromium.launchPersistentContext(
     process.cwd() + "/browser/profile",
@@ -16,7 +17,9 @@ const ext = process.env.EXTENSION;
         "--disable-extensions-except=" + ext,
         "--load-extension=" + ext,
         "--no-proxy-server",
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        live
+          ? "--host-resolver-rules=MAP *.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+          : "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         "--disable-background-networking",
       ],
     },
@@ -86,26 +89,61 @@ const ext = process.env.EXTENSION;
       const pem = read(name + ".pem"),
         id = new crypto.X509Certificate(pem).fingerprint256;
       const host = name + ".test";
-      await w.evaluate(
-        ({ host, id, pem }) =>
-          chrome.storage.local.set({
-            ["check:" + host]: {
-              hostname: host,
-              checkedAt: new Date().toISOString(),
-              result: {
-                ok: true,
-                matchedRoot: { fingerprint: id },
-                rootCertificatePem: pem,
+      if (live) {
+        await w.evaluate(async (host) => {
+          const keys = Object.keys(await chrome.storage.local.get(null));
+          await chrome.storage.local.remove(
+            keys.filter(
+              (k) => k === "check:" + host || k.startsWith("tee:v5:"),
+            ),
+          );
+        }, host);
+      } else {
+        await w.evaluate(
+          ({ host, id, pem }) =>
+            chrome.storage.local.set({
+              ["check:" + host]: {
+                hostname: host,
+                checkedAt: new Date().toISOString(),
+                result: {
+                  ok: true,
+                  matchedRoot: { fingerprint: id },
+                  rootCertificatePem: pem,
+                },
               },
-            },
-          }),
-        { host, id, pem },
-      );
+            }),
+          { host, id, pem },
+        );
+      }
       const page = await c.newPage();
-      await page.route("https://" + host + "/**", (r) =>
-        r.fulfill({ body: "isolated test" }),
-      );
+      if (!live)
+        await page.route("https://" + host + "/**", (r) =>
+          r.fulfill({ body: "isolated test" }),
+        );
       await page.goto("https://" + host + "/");
+      let lookup = id;
+      if (live) {
+        let checked;
+        for (let i = 0; i < 60 && !checked; i++) {
+          await page.waitForTimeout(500);
+          checked = await w.evaluate(
+            async (host) =>
+              (await chrome.storage.local.get("check:" + host))["check:" + host]
+                ?.result,
+            host,
+          );
+        }
+        assert.equal(
+          checked?.ok,
+          true,
+          "Live swarm-evidence HTTPS verification failed",
+        );
+        assert.equal(
+          new crypto.X509Certificate(checked.rootCertificatePem).fingerprint256,
+          id,
+        );
+        lookup = checked.matchedRoot.fingerprint;
+      }
       let result;
       for (let i = 0; i < 60 && !result; i++) {
         await page.waitForTimeout(500);
@@ -113,7 +151,7 @@ const ext = process.env.EXTENSION;
           async (id) =>
             (await chrome.storage.local.get("tee:v5:" + id))["tee:v5:" + id]
               ?.evidence,
-          id,
+          lookup,
         );
       }
       console.log(

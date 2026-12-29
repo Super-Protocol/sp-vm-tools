@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run with a private temporary directory and a fresh persistent database.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+id=
+stop() {
+  if [[ -n "$id" ]]; then docker stop "$id" >/dev/null; id=; fi
+}
+trap 'stop; rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+mkdir db tls
+cp "$here/offline-kds.mjs" .
+cp "${SNP_FIXTURE:?}" fixture.json
+cp "${GENOA_CRL:?}" Genoa.crl
+date -u -d "$(openssl crl -in Genoa.crl -inform DER -nextupdate -noout | cut -d= -f2-)" +%s >expiry
+openssl rand -hex 32 >token
+python3 - "${KDS_CONFIG:?}" <<'PY'
+import hashlib,sys,yaml
+from pathlib import Path
+cfg=yaml.safe_load(Path(sys.argv[1]).read_text())
+cfg["mode"]="offline"
+cfg["admin"]["tokenHash"]=hashlib.sha512(Path("token").read_text().strip().encode()).hexdigest()
+Path("config.yaml").write_text(yaml.safe_dump(cfg))
+PY
+for ca in a b; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test-$ca" -keyout "$ca.key" -out "$ca.pem" 2>/dev/null
+done
+printf 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' >extensions
+start() {
+  stop
+  cp "$1.pem" active.pem
+  cp "$2.pem" wrong.pem
+  openssl req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout tls/server.key -out leaf.csr 2>/dev/null
+  openssl x509 -req -in leaf.csr -CA "$1.pem" -CAkey "$1.key" -CAcreateserial -days 1 -extfile extensions -out tls/server.crt 2>/dev/null
+  id=$(docker run --rm -d --network none --user "$(id -u):$(id -g)" \
+    -v "$tmp/db:/var/lib/snp-cached-kds" -v "$tmp/tls:/etc/snp-cached-kds/tls:ro" \
+    -v "$tmp/config.yaml:/etc/snp-cached-kds/config.yaml:ro" \
+    -v "${PKI_MODULES:?}:/probe/node_modules:ro" \
+    -v "$tmp/probe:/probe/files:ro" ghcr.io/super-protocol/snp-cached-kds:0.1.0)
+  cp offline-kds.mjs active.pem wrong.pem token expiry Genoa.crl fixture.json probe/
+  docker exec -w /probe/files "$id" node offline-kds.mjs "$3"
+}
+mkdir probe
+start a b import
+start a b restart-and-renew
+start b a rotate-ca

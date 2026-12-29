@@ -114,3 +114,70 @@ cd /tmp/e7
 node evidence.mjs outage snp site snp2
 node evidence.mjs outage tdx site tdx2
 ```
+
+## Stage 8 — isolated collateral checks without a VM
+
+Run from this directory. Use a built tee-pki checkout, the test fixtures from
+sp-nodejs-addons and the example configuration from snp-cached-kds. All
+paths must be absolute. Never use live service directories or credentials.
+
+```bash
+export PKI_MODULES="$TEE_PKI/node_modules"
+export KDS_CONFIG="$CACHED_KDS/config/config.example.yaml"
+export SNP_FIXTURE="$ADDONS/attestation-wasm/test/sev-snp-evidence-fixture.json"
+export GENOA_CRL="$CACHED_KDS/tests/fixtures/Genoa.crl"
+export TDX_FIXTURE="$ADDONS/tee-addon/src/tee-native-module/__mocks__/tdx-quote-fixture.json"
+./offline-kds
+PCCS_DIR=/absolute/path/to/prepared-test-pccs ./offline-pccs
+python3 -m unittest test_cluster
+```
+
+Use a current signed Genoa CRL when the fixture expires. The KDS test uses
+Docker with no external interfaces, a disposable persistent store, ephemeral
+CAs and fresh verifier caches. It imports the chain, CRL and VCEK, tests a
+different TCB request and restarts the server twice with renewed certificates.
+Expiration changes only the test process clock. The PCCS test needs a trusted
+standalone Intel PCCS installation with its node_modules, SQLite cache warmed
+for the fixture and HTTPS on 127.0.0.1 port 18081. It runs a private copy
+inside a new Linux network namespace. The coordinator needs passwordless
+sudo for unshare, ip and setpriv. Node runs as the invoking non-root user.
+Both tests require actual signed collateral. Refresh fixtures when required.
+
+## Stage 8 — stock bootstrap
+
+Use a fresh run directory and fresh guest disks for each round. The stock
+path depends on a working service catalog containing the Authority plugin,
+the pinned Authority container and ordinary cluster provisioning. Make these
+available to the guests before the bootstrap check. The stage 7 relay forwards
+only collateral traffic. It does not supply these deployment prerequisites.
+Use the normal provider YAML for the lab deployment with the run's networkID,
+node_name, addresses, attestation endpoints and CAs. If supplied, per-node
+YAML replaces the defaults before the worker join fields are merged.
+Keep the seed in bootstrap mode. Do not use provision, authority.sh, mixed.py
+or the manual enrollment matrix for a stock check.
+
+1. After preflight run `python3 cluster.py prepare snp1`. Prepare hosts, upload
+   and connect as above. Start only snp1, and wait for the real Authority.
+2. Run `python3 cluster.py join-configs snp1`. This retrieves the public root
+   over the isolated guest SSH channel, checks its self-signature and creates
+   worker settings. Start the remaining guests with the usual start command.
+3. Put vm.json, OVMF_AMD.fd, kds.pem and pccs.pem in E2E_RUN. After enrollment,
+   run `python3 cluster.py check snp1`. The command checks boot units, key
+   equality, worker certificate chains and replication via two random,
+   non-secret probe rows on the disposable boot DB. It independently checks
+   native evidence in both directions with WASM, then rejects vendor access
+   attempts by site guests. Do not point it at a persistent cluster.
+4. Save the sanitized *-stock.json results and perform normal cleanup after
+   every round. Use each of snp1, snp2, tdx1 and tdx2 as seed once with
+   default profiles and once with `--same` on prepare. The second round
+   assigns the seed profile to its same-platform peer. The eight rounds
+   cover 16 distinct combinations. A generated layout is not a test result.
+
+For real browser checks set LIVE_HTTPS=1. Expose each guest's HTTPS site
+and signed /.well-known/swarm-evidence bundle through a trusted loopback
+endpoint on port 443 under NAME.test and provide NAME.pem with the expected
+Authority root. The test removes prior extension results, navigates over
+HTTPS without Playwright route interception, requires a valid Phase 1 result
+and compares its root to NAME.pem before accepting the Phase 2 result.
+The launch measurement files are still preloaded. Browser trust belongs
+in a disposable profile only.

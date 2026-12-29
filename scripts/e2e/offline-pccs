@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Copy a prepared PCCS and run it without external network access.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+cp -a "${PCCS_DIR:?}" pccs
+cp "${TDX_FIXTURE:?}" fixture.json
+cp "$here/offline-pccs.mjs" .
+ln -s "${PKI_MODULES:?}" node_modules
+test -f pccs/pckcache.db
+test ! -L pccs/ssl_key
+mkdir -p pccs/ssl_key
+rm -f pccs/ssl_key/{private.pem,file.crt}
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext 'subjectAltName=IP:127.0.0.1' -keyout pccs/ssl_key/private.pem -out pccs/ssl_key/file.crt 2>/dev/null
+# Raise only loopback in a new namespace, then drop privileges before running Node.
+sudo -n unshare --net /bin/sh -ec 'ip link set lo up; exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs "$3" offline-pccs.mjs' sh "$(id -u)" "$(id -g)" "$(command -v node)"

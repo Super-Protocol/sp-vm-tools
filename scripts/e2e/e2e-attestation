@@ -76,7 +76,14 @@ def config(h, n):
         },
         "pki_authority": {"networkID": tag, "caBundle": "", "servers": []},
     }
-    if n == "2":
+    stock = r / "stock.json"
+    use_site = n == "2"
+    if stock.exists():
+        plan = json.loads(stock.read_text())
+        if h + n != plan["seed"] and not (r / (h + n + ".join")).exists():
+            raise ValueError("Generate join configurations before starting workers")
+        use_site = plan["profiles"][h + n] == "site"
+    if use_site:
         cfg["attestation"] = {
             "snp": {
                 "kdsUrl": "https://kds.test",
@@ -87,11 +94,15 @@ def config(h, n):
                 "pccsCaPem": (r / "pccs.pem").read_text(),
             },
         }
-    if n == "1":
+    if not use_site:
         ssh(h, "touch " + folder + "/online-10.77.0." + ip)
     file = r / (h + n + ".yaml")
     if file.exists():
         cfg = yaml.safe_load(file.read_text())
+    join = r / (h + n + ".join")
+    if join.exists():
+        for section, values in yaml.safe_load(join.read_text()).items():
+            cfg[section].update(values)
     path = folder + "/cfg" + n
     ssh(
         h,
